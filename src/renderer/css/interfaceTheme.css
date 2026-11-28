@@ -18,9 +18,9 @@ body.ui-custom-colors :is(.setting-title,.setting-desc,.parameter-heading,.nav-i
 body.ui-custom-colors :is(button,input,select) { color:var(--text-main); }
 body.ui-custom-colors :is(.glass-select,select option,.setting-item,.folder-card,.track-table-header,.search-input,.sidebar-bottom-panel) { background-color:rgba(var(--ui-panel-rgb),.92)!important;border-color:var(--ui-border)!important; }
 body.ui-custom-colors :is(.nav-item.active,.vis-tab.active,.vis-tune-tab.active,.track-row.selected,.track-row.playing,.queue-row.playing) { background:var(--ui-selection)!important;--text-main:var(--ui-selection-ink);--text-muted:var(--ui-selection-ink);color:var(--text-main)!important; }
-body.ui-custom-colors :is(.track-row.selected,.track-row.playing) * { color:var(--ui-selection-ink)!important; }
+body.ui-custom-colors :is(.track-row.selected,.track-row.playing) *:where(:not(.track-row-fav.is-fav, .track-row-fav.is-fav *)) { color:var(--ui-selection-ink)!important; }
 body.ui-custom-colors .track-row.playing { background:rgba(var(--ui-accent-rgb),.16)!important;border-color:var(--ui-accent)!important; }
-body.ui-custom-colors .track-row.playing:not(.selected) * { color:var(--ui-panel-ink)!important; }
+body.ui-custom-colors .track-row.playing:not(.selected) *:where(:not(.track-row-fav.is-fav, .track-row-fav.is-fav *)) { color:var(--ui-panel-ink)!important; }
 body.ui-custom-colors .track-row.selected { background:var(--ui-selection)!important;border-color:var(--ui-border)!important; }
 body.ui-custom-colors .track-row.playing.selected { background:linear-gradient(90deg,rgba(var(--ui-accent-rgb),.24),var(--ui-selection))!important;border-color:var(--ui-accent)!important; }
 body.ui-custom-colors .track-row.playing::before { background:var(--ui-accent);box-shadow:0 0 9px var(--ui-accent); }

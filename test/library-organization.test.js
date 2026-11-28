@@ -82,7 +82,7 @@ test('two-level category deletion cascades categories but keeps same-title files
   assert.equal(reloaded.getAllTracks().length, 2);
 }));
 
-test('moving by file path removes only category associations and keeps all songs', () => withDatabase(db => {
+test('adding by file path keeps both categories, deduplicates, and persists associations', () => withDatabase((db, root) => {
   const first = 'C:\\music\\same.wav';
   const second = 'D:\\music\\same.wav';
   db.upsertTrack({ path: first, title: 'Same', tags: [] });
@@ -91,8 +91,14 @@ test('moving by file path removes only category associations and keeps all songs
   const target = db.getCategories()[1];
   db.addTracksToCategory(source.id, [first, second]);
   db.moveTracksToCategory(target.id, [first, first]);
-  assert.deepEqual(source.trackPaths, [second]);
+  assert.deepEqual(source.trackPaths, [first, second]);
   assert.deepEqual(target.trackPaths, [first]);
+  const reopened = new LibraryDatabase(root);
+  assert.deepEqual(reopened.getCategories().find(category => category.id === source.id).trackPaths, [first, second]);
+  assert.deepEqual(reopened.getCategories().find(category => category.id === target.id).trackPaths, [first]);
+  db.removeTracksFromCategory(target.id, [first]);
+  assert.deepEqual(source.trackPaths, [first, second]);
+  assert.deepEqual(target.trackPaths, []);
   assert.equal(db.getAllTracks().length, 2);
   assert.ok(db.getTrack(first));
   assert.ok(db.getTrack(second));

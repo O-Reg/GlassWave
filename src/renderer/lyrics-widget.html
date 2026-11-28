@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self';">
+  <title>GlassWave 桌面歌词</title>
+  <link rel="stylesheet" href="css/lyrics.css">
+  <link rel="stylesheet" href="css/lyricsWidget.css">
+  <script defer src="js/lyricTiming.js"></script>
+  <script defer src="js/lyricPresentation.js"></script>
+  <script defer src="js/lyricsWidget.js"></script>
+</head>
+<body>
+  <main id="desktop-lyrics" aria-label="桌面歌词">
+    <div class="desktop-lyric-text">
+      <div class="lyric-current" id="desktop-current">等待播放</div>
+      <div class="lyric-translation" id="desktop-translation" hidden></div>
+    </div>
+    <div class="desktop-lyric-actions">
+      <button type="button" data-action="palette" title="切换配色" aria-label="切换配色">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg>
+      </button>
+      <button type="button" data-action="pin" title="保持置顶" aria-label="保持置顶" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v5"/></svg>
+      </button>
+      <button type="button" data-action="close" title="关闭桌面歌词" aria-label="关闭桌面歌词">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>
+      </button>
+    </div>
+  </main>
+</body>
+</html>

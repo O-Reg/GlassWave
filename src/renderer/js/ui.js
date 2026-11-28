@@ -435,7 +435,10 @@ class UIController {
   bindResponsiveInteraction() {
     const begin=()=>{clearTimeout(this._interactionEnd);document.body.classList.add('direct-interaction');};
     const end=()=>{clearTimeout(this._interactionEnd);this._interactionEnd=setTimeout(()=>document.body.classList.remove('direct-interaction'),100);};
-    document.addEventListener('pointerdown',e=>{if(e.target.matches('input[type="range"]') || e.target.closest('.window-resize-handle'))begin();},true);
+    document.addEventListener('pointerdown', e => {
+      // Volume changes are lightweight and keep the playback visuals running.
+      if (e.target.matches('input[type="range"]:not(#volume-slider)') || e.target.closest('.window-resize-handle')) begin();
+    }, true);
     window.addEventListener('pointerup',end,true);window.addEventListener('pointercancel',end,true);window.addEventListener('blur',end);
     this.beginDirectInteraction=begin;this.endDirectInteraction=end;
   }
@@ -877,7 +880,7 @@ class UIController {
     const durLbl = document.getElementById('total-duration');
 
     this.audioEngine.onTimeUpdate = (current, duration) => {
-      if (this.isDraggingTimeline) return;
+      if (this.isDraggingTimeline || window.glasswaveFrameClock?.moving) return;
       if (curTimeLbl) curTimeLbl.textContent = this.formatTime(current);
       if (durLbl) durLbl.textContent = this.formatTime(duration);
 
@@ -885,6 +888,10 @@ class UIController {
       if (progress) progress.style.width = `${percent}%`;
       if (handle) handle.style.left = `${percent}%`;
     };
+
+    window.glasswaveAPI?.onWindowMoving?.(moving => {
+      if (!moving) this.audioEngine.onTimeUpdate(this.audioEngine.audio.currentTime, this.audioEngine.audio.duration || 0);
+    });
 
     const getRatio = (e) => {
       const rect = track.getBoundingClientRect();
@@ -1172,7 +1179,7 @@ class UIController {
         el.closest('.glass-eq-modal') ||
         el.closest('.category-icon-picker') ||
         el.closest('#category-context-menu, #glass-context-menu') ||
-        el.closest('.lyrics-scroll-container, .lyrics-settings-panel') ||
+        el.closest('.lyrics-scroll-container, .lyrics-list, .lyrics-settings-panel') ||
         el.closest('input[type="range"], select, textarea, [contenteditable="true"]') ||
         el.closest('#view-visualizer-drawer, .search-more-popover, .glass-hifi-popover, .snap-layouts-popover') ||
         el.closest('.glass-modal, .glass-modal-backdrop, .glass-modal-card, .glass-confirm-dialog, [role="dialog"]')
@@ -1323,7 +1330,7 @@ class UIController {
     const handleBackgroundDblClick = (e) => {
       if (!e || !e.target) return;
       // Exclude interactive controls, inputs, search, buttons, sliders, track table rows, etc.
-      if (e.target.closest('button, input, select, textarea, .ctrl-btn, .win-btn, .glass-slider, .track-row, .track-table, .nav-item, .category-row, .folder-card, .eq-slider, .preset-chip, .glass-pill-btn, .volume-slider-wrap, #search-input, .settings-content, .drawer-header, .glass-settings-drawer, .glass-queue-drawer, .glass-confirm-dialog') || e.target.tagName === 'INPUT') {
+      if (e.target.closest('button, input, select, textarea, .ctrl-btn, .win-btn, .glass-slider, .track-row, .track-table, .nav-item, .category-item, .category-group-heading, .category-row, .folder-card, .eq-slider, .preset-chip, .glass-pill-btn, .volume-slider-wrap, .lyrics-list, #search-input, .settings-content, .drawer-header, .glass-settings-drawer, .glass-queue-drawer, .glass-confirm-dialog') || e.target.tagName === 'INPUT') {
         return;
       }
       e.preventDefault();
@@ -1995,40 +2002,9 @@ class UIController {
         });
       }
 
-      item.onclick = () => {
-        this.switchView('library', `category:${cat.id}`);
-        document.querySelectorAll('.category-item').forEach(c => c.classList.remove('active'));
-        item.classList.add('active');
-      };
-
-      // Support drag & drop songs onto this category in sidebar
-      item.ondragover = (e) => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'copy';
-        item.style.background = 'rgba(138, 196, 255, 0.25)';
-      };
-
-      item.ondragleave = () => {
-        item.style.background = '';
-      };
-
-      item.ondrop = async (e) => {
-        e.preventDefault();
-        item.style.background = '';
-        try {
-          const data = e.dataTransfer.getData('text/plain');
-          if (data) {
-            const paths = JSON.parse(data);
-            if (Array.isArray(paths) && paths.length > 0) {
-              const updated = await window.glasswaveAPI.addToCategory(cat.id, paths);
-              await this.loadCategories();
-              this.setTracks(updated);
-            }
-          }
-        } catch (err) {
-          console.warn('Drop to category parse error:', err);
-        }
-      };
+      item.onclick = () => this.openCategory(cat.id);
+      item.ondblclick = event => event.stopPropagation();
+      this.bindCategoryDrop(item, cat);
 
       // Right-click category for comprehensive actions
       item.oncontextmenu = (e) => {
@@ -2040,6 +2016,66 @@ class UIController {
       children.appendChild(item);
       });
     });
+  }
+
+  openCategory(id) {
+    const subView = `category:${id}`;
+    if (this.currentView === 'library' && this.currentSubView === subView) return;
+    if (this.searchQuery) document.getElementById('btn-search-clear')?.click();
+    if (this.activeFilterTags.size) {
+      this.activeFilterTags.clear();
+      this.renderTagPillBar();
+      this.renderSearchMoreTags();
+    }
+    this.switchView('library', subView);
+    document.querySelectorAll('.category-item').forEach(item =>
+      item.classList.toggle('active', item.dataset.catId === id));
+  }
+
+  bindCategoryDrop(item, category) {
+    const type = 'application/x-glasswave-tracks';
+    item.ondragover = event => {
+      if (!Array.from(event.dataTransfer.types).includes(type)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      item.style.background = 'rgba(138, 196, 255, 0.25)';
+    };
+    item.ondragleave = () => { item.style.background = ''; };
+    item.ondrop = async event => {
+      item.style.background = '';
+      const payload = event.dataTransfer.getData(type);
+      if (!payload) return;
+      event.preventDefault();
+      event.stopPropagation();
+      try {
+        const paths = JSON.parse(payload);
+        if (!Array.isArray(paths) || !paths.length) return;
+        await this.attachTracksToCategory(category.id, paths);
+        this.showToast(`已添加到【${category.name}】`);
+      } catch (error) {
+        console.warn('Drop to category failed:', error);
+        this.showToast('添加到分类失败，请重试');
+      }
+    };
+  }
+
+  async attachTracksToCategory(categoryId, paths) {
+    const api = window.glasswaveAPI;
+    const wanted = new Set(paths.filter(path => typeof path === 'string' && path));
+    const known = new Set(this.allTracks.map(track => track.path));
+    const imports = [];
+    for (const track of [...this.audioEngine.playbackQueue, this.audioEngine.currentTrack]) {
+      if (!track?.path || !wanted.has(track.path) || known.has(track.path)) continue;
+      imports.push(track);
+      known.add(track.path);
+    }
+    if (imports.length) await api.importTracks(imports);
+    await api.addToCategory(categoryId, [...wanted]);
+    await this.loadCategories();
+    this.setTracks(await api.getTracks());
+    if (!this.categories.find(cat => cat.id === categoryId)?.trackPaths?.some(path => wanted.has(path))) {
+      throw Error('No songs were added to the category');
+    }
   }
 
   openCategoryIconPicker(cat, anchorEl) {
@@ -2380,11 +2416,17 @@ class UIController {
 
     row.ondragstart = (e) => {
       const idx = parseInt(row.dataset.queueIndex, 10);
-      e.dataTransfer.setData('text/queue-index', idx);
+      const track = this.audioEngine.playbackQueue[idx];
+      if (!track?.path) { e.preventDefault(); return; }
+      e.dataTransfer.effectAllowed = 'copyMove';
+      e.dataTransfer.setData('text/queue-index', String(idx));
+      e.dataTransfer.setData('application/x-glasswave-tracks', JSON.stringify([track.path]));
     };
 
     row.ondragover = (e) => {
+      if (!Array.from(e.dataTransfer.types).includes('text/queue-index')) return;
       e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
       row.style.borderColor = 'var(--accent-primary)';
     };
 
@@ -4478,12 +4520,14 @@ class UIController {
             if (this.selectedTrackPaths.has(track.path)) {
               paths = Array.from(this.selectedTrackPaths);
             }
-            paths = [...new Set(paths)].filter(p => this.allTracks.some(t => t.path === p));
-            const updated = await window.glasswaveAPI.moveToCategory(cat.id, paths);
-            await this.loadCategories();
-            this.setTracks(updated);
-            this.clearSelection();
-            this.showToast(`已移到【${group.name} / ${cat.name}】，所有歌曲及原文件保持不变`);
+            try {
+              await this.attachTracksToCategory(cat.id, paths);
+              this.clearSelection();
+              this.showToast(`已添加到【${group.name} / ${cat.name}】`);
+            } catch (error) {
+              console.warn('Add to category failed:', error);
+              this.showToast('添加到分类失败，请重试');
+            }
           };
           submenu.appendChild(item);
           });
@@ -5356,7 +5400,10 @@ class UIController {
 
     if (trackTitle) trackTitle.textContent = track.title || '未知曲目';
     if (trackArtist) trackArtist.textContent = track.artist || '未知艺术家';
-    if (trackAlbum) trackAlbum.textContent = track.album || 'GlassWave Archive';
+    if (trackAlbum) {
+      trackAlbum.textContent = track.album || 'GlassWave Archive';
+      trackAlbum.dataset.available = String(!!track.album);
+    }
 
     if (miniTitle) miniTitle.textContent = track.title || '未知曲目';
     if (miniArtist) miniArtist.textContent = track.artist || '未知艺术家';
@@ -6053,7 +6100,7 @@ class UIController {
       '.alphabet-index-bar', '.custom-overlay-scrollbar-track', '.sort-dropdown-menu', '.sort-menu-item',
       '.batch-action-bar',
       '.tag-pill', '.tag-chip', '.pop-tag-chip', '.category-item', '.category-group-heading',
-      '.lyrics-scroll-container', '.volume-slider-wrap', '.window-resize-handle', '.hifi-badge-wrap'
+      '.lyrics-scroll-container', '.lyrics-list', '.volume-slider-wrap', '.window-resize-handle', '.hifi-badge-wrap'
     ].join(', '));
   }
 
@@ -6139,7 +6186,7 @@ class UIController {
               const curMenuOpen = categoryMenu && categoryMenu.style.display !== 'none';
               const curPickerOpen = iconPicker && (iconPicker.classList.contains('visible') || iconPicker.style.display === 'block');
               const curFocus = sidebarEl && sidebarEl.matches(':focus-within');
-              if (!curMenuOpen && !curPickerOpen && !curFocus) {
+              if (!window.glasswaveFrameClock?.moving && !curMenuOpen && !curPickerOpen && !curFocus) {
                 document.body.classList.remove('zen-show-sidebar');
               }
               sidebarTimer = null;
@@ -6181,7 +6228,7 @@ class UIController {
         } else if (document.body.classList.contains('zen-show-player-bar') && !isInteractiveActive) {
           if (!playerBarTimer) {
             playerBarTimer = setTimeout(() => {
-              if (!document.body.classList.contains('zen-interactive-open') && !this.isDraggingTimeline && !this.isDraggingVolume) {
+              if (!window.glasswaveFrameClock?.moving && !document.body.classList.contains('zen-interactive-open') && !this.isDraggingTimeline && !this.isDraggingVolume) {
                 document.body.classList.remove('zen-show-player-bar');
               }
               playerBarTimer = null;
@@ -6206,7 +6253,7 @@ class UIController {
         if (!topRightTimer) {
           topRightTimer = setTimeout(() => {
             const curHover = zenActions && (zenActions.matches(':hover') || zenActions.matches(':focus-within'));
-            if (!curHover) {
+            if (!window.glasswaveFrameClock?.moving && !curHover) {
               document.body.classList.remove('zen-show-top-right');
             }
             topRightTimer = null;
@@ -6225,7 +6272,7 @@ class UIController {
 
     // Mouse leaves window -> hide after grace period (unless interacting with modal/drawer/slider)
     window.addEventListener('mouseout', (e) => {
-      if (!document.body.classList.contains('zen-mode')) return;
+      if (window.glasswaveFrameClock?.moving || !document.body.classList.contains('zen-mode')) return;
       if (!e.relatedTarget && !e.toElement) {
         if (document.body.classList.contains('zen-content-view')) {
           document.body.classList.remove('zen-show-top-right');
@@ -6241,9 +6288,6 @@ class UIController {
 
     // Main-process system-cursor sampling keeps window movement independent of renderer frames.
     let isDraggingWindow = false;
-    let dragStartX = 0;
-    let dragStartY = 0;
-    let hasMovedWindow = false;
     let dragPointer=null,dragElement=null;
 
     window.addEventListener('pointerdown', (e) => {
@@ -6276,16 +6320,13 @@ class UIController {
       dragPointer=e.pointerId;dragElement=e.target;
       try{dragElement.setPointerCapture(dragPointer);}catch{}
       if (document.body.classList.contains('zen-mode')) document.body.classList.add('zen-dragging-window');
-      hasMovedWindow = false;
-      dragStartX = e.screenX;
-      dragStartY = e.screenY;
       if (window.glasswaveAPI && window.glasswaveAPI.dragStartWindow) {
         window.glasswaveAPI.dragStartWindow({ screenX: e.screenX, screenY: e.screenY });
       }
     }, true);
 
-    const finishWindowDrag = () => {
-      if (isDraggingWindow) {
+    const finishWindowDrag = event => {
+      if (isDraggingWindow && (event?.pointerId == null || event.pointerId === dragPointer)) {
         isDraggingWindow = false;
         try{if(dragElement?.hasPointerCapture(dragPointer))dragElement.releasePointerCapture(dragPointer);}catch{}
         dragElement=null;dragPointer=null;
@@ -6297,6 +6338,7 @@ class UIController {
     };
     window.addEventListener('pointerup',finishWindowDrag,true);
     window.addEventListener('pointercancel',finishWindowDrag,true);
+    window.addEventListener('lostpointercapture',finishWindowDrag,true);
     window.addEventListener('blur',finishWindowDrag);
   }
 
@@ -6347,34 +6389,53 @@ class UIController {
   }
 
   async toggleMiniMode(forceState) {
-    if(this._miniModePending) return;
-    this._miniModePending=true;
+    const api = window.glasswaveAPI;
+    if (this._miniModePending || !api?.setMiniMode) return;
+    const body = document.body.classList;
+    const current = body.contains('mini-bar-mode');
+    const target = forceState ?? !current;
+    if (current === target) return;
+    this._miniModePending = true;
     this.beginDirectInteraction?.();
+    body.add('mini-mode-transition');
+
+    const applyLayout = enabled => {
+      body.toggle('mini-bar-mode', enabled);
+      this.updateMiniPinUI();
+    };
+    const viewportMatches = enabled => (window.innerHeight <= 100) === enabled;
+    const onResize = () => {
+      if (viewportMatches(target)) applyLayout(target);
+    };
+    window.addEventListener('resize', onResize);
     try {
-    const isCurrentlyMini = document.body.classList.contains('mini-bar-mode');
-    const targetState = forceState !== undefined ? forceState : !isCurrentlyMini;
-
-    if (targetState) {
-      document.body.classList.add('mini-bar-mode');
-      if (window.glasswaveAPI && window.glasswaveAPI.setMiniMode) {
-        await window.glasswaveAPI.setMiniMode(true);
+      const pin = target ? this.miniPinEnabled : this.normalTopPreference();
+      const enabled = await api.setMiniMode(target, pin);
+      if (enabled === target && !viewportMatches(enabled)) {
+        // The native IPC reply can arrive before Chromium reports its viewport.
+        await new Promise(resolve => {
+          const check = () => { if (viewportMatches(enabled)) finish(); };
+          const finish = () => {
+            window.removeEventListener('resize', check);
+            clearTimeout(timeout);
+            resolve();
+          };
+          const timeout = setTimeout(finish, 300);
+          window.addEventListener('resize', check);
+          check();
+        });
       }
-    } else {
-      document.body.classList.remove('mini-bar-mode');
-      if (window.glasswaveAPI && window.glasswaveAPI.setMiniMode) {
-        await window.glasswaveAPI.setMiniMode(false);
-      }
+      applyLayout(target === enabled ? target : current);
+    } catch (error) {
+      console.warn('Could not change compact window mode:', error);
+      applyLayout(current);
+    } finally {
+      window.removeEventListener('resize', onResize);
+      body.remove('mini-mode-transition');
+      this._miniModePending = false;
+      this.endDirectInteraction?.();
+      this.syncAlwaysOnTop();
     }
-
-    // Refresh mini cover if current track exists
-    if (this.audioEngine.currentTrack) {
-      this.updateTrackView(this.audioEngine.currentTrack);
-    }
-
-    if (this.visualizer && this.visualizer.performSyncResize) {
-      setTimeout(() => this.visualizer.performSyncResize(), 50);
-    }
-    } finally {this._miniModePending=false;this.endDirectInteraction?.();}
   }
 
   bindMiniMode() {
@@ -6402,6 +6463,16 @@ class UIController {
   bindPinMode() {
     const btnPin = document.getElementById('btn-pin-mode');
     const saved = localStorage.getItem('glasswave_pin_mode');
+    this.miniPinEnabled = localStorage.getItem('glasswave_mini_pin') !== 'false';
+    const miniPin = document.getElementById('btn-mini-pin');
+    miniPin?.addEventListener('click', event => {
+      event.stopPropagation();
+      this.miniPinEnabled = !this.miniPinEnabled;
+      localStorage.setItem('glasswave_mini_pin', String(this.miniPinEnabled));
+      this.updateMiniPinUI();
+      this.syncAlwaysOnTop();
+    });
+    this.updateMiniPinUI();
     this.pinMode = (saved === 'playing' || saved === 'always') ? saved : 'off';
     this.updatePinModeUI(this.pinMode);
     this.syncAlwaysOnTop();
@@ -6459,20 +6530,24 @@ class UIController {
     this.syncPrimaryControlStates();
   }
 
-  syncAlwaysOnTop(forcePlayingState) {
-    const isPlaying = forcePlayingState !== undefined ? forcePlayingState : (this.audioEngine ? this.audioEngine.isPlaying : false);
-    let shouldBeOnTop = false;
-    if (this.pinMode === 'always') {
-      shouldBeOnTop = true;
-    } else if (this.pinMode === 'playing') {
-      shouldBeOnTop = !!isPlaying;
-    } else {
-      shouldBeOnTop = false;
-    }
+  updateMiniPinUI() {
+    const pin = document.getElementById('btn-mini-pin');
+    if (!pin) return;
+    pin.classList.toggle('active', this.miniPinEnabled);
+    pin.setAttribute('aria-pressed', String(this.miniPinEnabled));
+    pin.title = this.miniPinEnabled ? '取消横条置顶' : '让横条保持置顶';
+  }
 
-    if (window.glasswaveAPI && window.glasswaveAPI.setAlwaysOnTop) {
-      window.glasswaveAPI.setAlwaysOnTop(shouldBeOnTop);
-    }
+  normalTopPreference(forcePlayingState) {
+    return this.pinMode === 'always' ||
+      (this.pinMode === 'playing' && !!(forcePlayingState ?? this.audioEngine?.isPlaying));
+  }
+
+  syncAlwaysOnTop(forcePlayingState) {
+    if (this._miniModePending) return;
+    const shouldBeOnTop = document.body.classList.contains('mini-bar-mode')
+      ? this.miniPinEnabled : this.normalTopPreference(forcePlayingState);
+    window.glasswaveAPI?.setAlwaysOnTop?.(shouldBeOnTop);
   }
 
   toggleZenMode(forceState) {

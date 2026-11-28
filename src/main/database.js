@@ -406,16 +406,8 @@ class LibraryDatabase {
   }
 
   moveTracksToCategory(catId, trackPaths) {
-    const target = this.categories.find(c => c.id === catId);
-    if (!target || !Array.isArray(trackPaths)) return this.getAllTracks();
-    const moving = new Set(trackPaths.filter(p => this.tracks.has(p)));
-    if (!moving.size) return this.getAllTracks();
-    for (const cat of this.categories) {
-      cat.trackPaths = (cat.trackPaths || []).filter(p => !moving.has(p));
-    }
-    target.trackPaths = Array.from(new Set([...(target.trackPaths || []), ...moving]));
-    this.save();
-    return this.getAllTracks();
+    // Older callers use this name. Category membership is additive.
+    return this.addTracksToCategory(catId, trackPaths);
   }
 
   removeTracksFromCategory(catId, trackPaths) {

@@ -74,7 +74,8 @@ test('auto matching and imported lyrics survive restart without modifying music 
 function renderer() {
   const values = new Map(), requests = new Map();
   const storage = { get length() { return values.size; }, key: i => [...values.keys()][i], getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, String(v)), removeItem: k => values.delete(k) };
-  const window = { GlassWaveLyricTiming: timing, glasswaveAPI: { loadLyrics: p => new Promise(resolve => requests.set(p, resolve)) } };
+  const window = { GlassWaveLyricTiming: timing,
+    GlassWaveLyricPresentation: require('../src/renderer/js/lyricPresentation'), glasswaveAPI: { loadLyrics: p => new Promise(resolve => requests.set(p, resolve)) } };
   const context = { window, localStorage: storage, document: { hidden: false }, requestAnimationFrame: () => 7, cancelAnimationFrame: () => {}, matchMedia: () => ({ matches: false }) };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/renderer/js/lyrics.js'), 'utf8'), context);
   return { window, context, values, storage, requests };
@@ -281,4 +282,46 @@ test('enlarged artwork cannot force below-cover lyrics into a narrow unreadable 
  context.getComputedStyle=()=>({paddingTop:'12',paddingBottom:'12'});
  const c=Object.create(window.GlassWaveLyrics.LyricsController.prototype);c.stage=stage;c.content={scrollHeight:140};c.document={timed:true};c.settings={width:64,height:32,size:36,position:'below'};c.updatePlacement();
  assert.ok(parseFloat(style.height)>200);assert.equal(props['--lyric-effective-size'],'36px');
+});
+
+
+test('karaoke follows display frames without half-rate skips and snaps to seek and word boundaries', () => {
+  const { FillClock, frameDeadline, paintWords } = require('../src/renderer/js/lyricPresentation');
+  for (const hz of [60, 90, 120, 144, 180]) {
+    let last = null, frames = 0;
+    for (let i = 0; i < hz; i++) {
+      const next = frameDeadline(last, 1000 * i / hz);
+      if (next !== null) { last = next; frames++; }
+    }
+    assert.ok(Math.abs(frames - Math.min(hz, 120)) <= 1, `${hz}Hz rendered ${frames} frames`);
+  }
+  const clock = new FillClock();
+  assert.equal(clock.sample(100, 10, 1, 30), 100);
+  const interpolated = clock.sample(115, 26, 1, 30);
+  assert.ok(interpolated > 115 && interpolated <= 127);
+  assert.equal(clock.sample(120, 42, 0, 30), 120);
+  clock.reset();
+  assert.equal(clock.sample(20, 58, 1, 30), 20);
+  assert.equal(clock.sample(35, 74, 1, 0), 35);
+  const word = { start: 40, end: 48 };
+  const item = { word, fill: { style: {} }, progress: -1 };
+  paintWords([item], 39, 51, timing.wordProgress);
+  assert.equal(item.progress, 0);
+  paintWords([item], 48, 39, timing.wordProgress);
+  assert.equal(item.progress, 1);
+});
+
+test('scrolling layout choices preserve saved main lyrics geometry and widget preferences stay separate', () => {
+  const { window } = renderer();
+  const saved = window.GlassWaveLyrics.settings({ enabled: true, position: 'custom', x: 25, y: 70, width: 42 });
+  const list = window.GlassWaveLyrics.settings({ ...saved, layout: 'list', listSide: 'left', listAlign: 'right', damping: 130 });
+  assert.equal(list.layout, 'list'); assert.equal(list.listSide, 'left'); assert.equal(list.listAlign, 'right');
+  assert.equal(list.damping, 80);
+  const restored = window.GlassWaveLyrics.settings({ ...list, layout: 'main' });
+  assert.equal(restored.position, 'custom'); assert.equal(restored.x, 25); assert.equal(restored.y, 70); assert.equal(restored.width, 42);
+  const { widgetSettings } = window.GlassWaveLyricPresentation;
+  assert.equal(widgetSettings().background, 0); assert.equal(widgetSettings().pinned, true);
+  assert.equal(widgetSettings({ background: 90, pinned: false, x: -200 }).background, 85);
+  assert.equal(widgetSettings({ x: -200 }).x, -200);
+  assert.equal(widgetSettings({ highlight: 'url(x)' }).highlight, '#64eaff');
 });

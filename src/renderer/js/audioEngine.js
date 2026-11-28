@@ -698,10 +698,12 @@ class AudioEngine {
   }
 
   // Get real-time audio analytics
-  getAudioData() {
+  getAudioData(frame) {
+    if (Number.isFinite(frame) && this._analysisFrame === frame) return this._frameAnalysis;
+    this._analysisFrame = frame;
     if (!this.analyser || !this.isPlaying) {
       // Return resting state when paused or idle
-      return {
+      return this._frameAnalysis = {
         frequency: this.frequencyData.fill(0),
         timeDomain: this.timeDomainData.fill(128),
         bassEnergy: 0,
@@ -724,7 +726,7 @@ class AudioEngine {
     for (let i = bassEnd; i < midEnd; i++) midSum += this.frequencyData[i];
     for (let i = midEnd; i < binCount; i++) highSum += this.frequencyData[i];
 
-    return {
+    return this._frameAnalysis = {
       frequency: this.frequencyData,
       timeDomain: this.timeDomainData,
       bassEnergy: (bassSum / (bassEnd * 255)),

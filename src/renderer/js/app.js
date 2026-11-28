@@ -28,9 +28,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.lyricsController = lyrics;
 
   // Sync Audio Bass Energy to Ambient Color Engine
-  const syncLoop = () => {
-    if (audioEngine.isPlaying) {
-      const data = audioEngine.getAudioData();
+  const syncLoop = frame => {
+    const body = document.body.classList;
+    if (audioEngine.isPlaying && !window.glasswaveFrameClock?.background &&
+        !body.contains('direct-interaction') && !body.contains('mini-bar-mode')) {
+      const data = audioEngine.getAudioData(frame);
       colorEngine.audioBassEnergy = data.bassEnergy;
     } else {
       colorEngine.audioBassEnergy = 0;

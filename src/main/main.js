@@ -218,6 +218,7 @@ function createWindow() {
   });
 
   mainWindow.refreshRoundedShape = require('./roundedWindow').attach(mainWindow);
+  require('./lyricsWidget').attachLyricsWidget({ app, mainWindow, BrowserWindow, ipcMain, screen, log });
   mediaControls = new WindowsMediaControls({ window: mainWindow, globalShortcut, nativeImage, nativeTheme, ipcMain, powerMonitor, log });
   const htmlPath = path.join(__dirname, '../renderer/index.html');
   mainWindow.loadFile(htmlPath);
@@ -251,9 +252,11 @@ function createWindow() {
   // Closing the main window exits; minimizing remains a separate action.
   mainWindow.on('close', () => { isQuitting = true; });
   const sendAnimationState = () => {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('window-animation-paused', mainWindow.isMinimized() || !mainWindow.isVisible());
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('window-animation-paused', mainWindow.isMinimized() || !mainWindow.isVisible());
+    mainWindow.webContents.send('window-animation-background', !mainWindow.isFocused());
   };
-  for (const event of ['minimize', 'restore', 'hide', 'show']) mainWindow.on(event, sendAnimationState);
+  for (const event of ['minimize', 'restore', 'hide', 'show', 'focus', 'blur']) mainWindow.on(event, sendAnimationState);
   mainWindow.webContents.on('did-finish-load', sendAnimationState);
 
   mainWindow.on('closed', () => {
@@ -276,10 +279,6 @@ function createWindow() {
     }
   }
 
-  mainWindow.on('move', () => {
-    updateNormalBounds();
-  });
-
   mainWindow.on('resize', () => {
     updateNormalBounds();
   });
@@ -295,7 +294,7 @@ function createWindow() {
     mainWindow.webContents.send('window-fullscreen-state', fullscreen);
     mainWindow.webContents.send('window-maximized-state', maximized);
   }
-  function restoreWindow() {
+  function restoreWindow(afterRestore) {
     if (!mainWindow || mainWindow.isDestroyed() || mainWindow.presentationChanging) return;
     const finish = () => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -307,6 +306,7 @@ function createWindow() {
       mainWindow.presentationChanging = false;
       mainWindow.refreshRoundedShape?.();
       publishWindowState();
+      afterRestore?.();
     };
     mainWindow.presentationChanging = true;
     if (isWindowFullscreen || mainWindow.isFullScreen()) {
@@ -430,9 +430,6 @@ function createWindow() {
   let currentSnapState = null;
   let activeSnapTarget = null;
   let preSnapBounds = null;
-  let dragStartBounds = null;
-  let dragStartDisplay = null;
-  let dragCurrentPos = null;
 
   function calculateSnapTarget(cursorPoint) {
     if (!mainWindow || mainWindow.isDestroyed()) return null;
@@ -631,6 +628,18 @@ function createWindow() {
 
   let cursorMoveTimer=null, cursorMoveOrigin=null, cursorMoveStart=null, cursorMoveApplied=null, cursorMoveRestore=null;
   let nativeMoveStart = null;
+  let windowMoveActive = false;
+  function setWindowMoveActive(active) {
+    if (windowMoveActive === active) return;
+    windowMoveActive = active;
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('window-moving', active);
+  }
+  mainWindow.on('move', () => {
+    if (!windowMoveActive) updateNormalBounds();
+  });
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (windowMoveActive) mainWindow.webContents.send('window-moving', true);
+  });
   function updateSnapPreview(cursor) {
     const target = calculateSnapTarget(cursor);
     if (target) {
@@ -645,18 +654,26 @@ function createWindow() {
   // CSS app-region:drag uses the native Windows move loop, bypassing the
   // renderer's pointer handlers. Keep resizing disabled, but snap this path too.
   mainWindow.on('will-move', () => {
-    if (cursorMoveOrigin || isMiniMode || isWindowFullscreen || isWindowMaximized) return;
-    if (!nativeMoveStart) nativeMoveStart = mainWindow.getBounds();
-    updateSnapPreview(screen.getCursorScreenPoint());
+    if (cursorMoveOrigin) return;
+    if (!nativeMoveStart) {
+      nativeMoveStart = mainWindow.getBounds();
+      setWindowMoveActive(true);
+    }
+    if (!isMiniMode && !isWindowFullscreen && !isWindowMaximized) {
+      updateSnapPreview(screen.getCursorScreenPoint());
+    }
   });
   function finishNativeMove() {
     if (!nativeMoveStart || !mainWindow || mainWindow.isDestroyed()) return;
     const start = nativeMoveStart;
     nativeMoveStart = null;
     const cursor = screen.getCursorScreenPoint();
-    const target = calculateSnapTarget(cursor);
+    const canSnap = !isMiniMode && !isWindowFullscreen && !isWindowMaximized;
+    const target = canSnap ? calculateSnapTarget(cursor) : null;
     activeSnapTarget = null;
     hideSnapGhost();
+    setWindowMoveActive(false);
+    if (!canSnap) return;
     if (target) {
       const wasSnapped = !!currentSnapState;
       applySnap(target.type, cursor);
@@ -674,6 +691,7 @@ function createWindow() {
     const cursor=screen.getCursorScreenPoint();
     const dx=cursor.x-cursorMoveOrigin.x,dy=cursor.y-cursorMoveOrigin.y;
     if(!cursorMoveApplied && Math.hypot(dx,dy)<4)return;
+    setWindowMoveActive(true);
     if(cursorMoveRestore){
       const restore=cursorMoveRestore;
       if(mainWindow.presentationChanging)return;
@@ -691,18 +709,26 @@ function createWindow() {
     if(cursorMoveApplied?.x===x && cursorMoveApplied?.y===y)return;
     mainWindow.setPosition(x,y,false);
     cursorMoveApplied={x,y};
-    updateSnapPreview(cursor);
+    if (!isMiniMode) updateSnapPreview(cursor);
   }
   function stopSystemCursorMove(finalSample=true) {
     if(cursorMoveTimer){clearInterval(cursorMoveTimer);cursorMoveTimer=null;}
     if(finalSample)sampleSystemCursor();
     cursorMoveOrigin=null;cursorMoveStart=null;cursorMoveApplied=null;cursorMoveRestore=null;
+    if (!nativeMoveStart) setWindowMoveActive(false);
   }
-  mainWindow.on('blur',()=>{stopSystemCursorMove(false);nativeMoveStart=null;activeSnapTarget=null;hideSnapGhost();});
-  mainWindow.on('closed',()=>stopSystemCursorMove(false));
-  ipcMain.on('window-drag-start', (event, coords) => {
+  function cancelWindowMove() {
+    const wasMoving = windowMoveActive;
+    nativeMoveStart = null;
     stopSystemCursorMove(false);
-    if (!mainWindow || mainWindow.isDestroyed()) return;
+    activeSnapTarget = null;
+    hideSnapGhost();
+    if (wasMoving && !currentSnapState) updateNormalBounds();
+  }
+  for (const event of ['blur', 'hide', 'minimize', 'closed']) mainWindow.on(event, cancelWindowMove);
+  ipcMain.on('window-drag-start', (event, coords) => {
+    if (nativeMoveStart || !mainWindow || mainWindow.isDestroyed()) return;
+    stopSystemCursorMove(false);
 
     // If window is currently snapped, un-snap and restore original dimensions on drag (Windows 11 logic)
     if (currentSnapState) {
@@ -719,12 +745,7 @@ function createWindow() {
       }
     }
 
-    dragStartBounds = mainWindow.getBounds();
-    dragStartDisplay = screen.getDisplayNearestPoint({
-      x: dragStartBounds.x + Math.floor(dragStartBounds.width / 2),
-      y: dragStartBounds.y + Math.floor(dragStartBounds.height / 2)
-    });
-    dragCurrentPos = { x: dragStartBounds.x, y: dragStartBounds.y };
+    const dragStartBounds = mainWindow.getBounds();
     activeSnapTarget = null;
     const pointer=screen.getCursorScreenPoint();
     cursorMoveOrigin={x:pointer.x,y:pointer.y};
@@ -740,10 +761,8 @@ function createWindow() {
   });
 
   ipcMain.on('window-drag-end', () => {
+    if (!cursorMoveOrigin) return;
     stopSystemCursorMove(true);
-    dragStartBounds = null;
-    dragStartDisplay = null;
-    dragCurrentPos = null;
     hideSnapGhost();
 
     if (activeSnapTarget) {
@@ -756,37 +775,49 @@ function createWindow() {
     }
   });
 
-  ipcMain.handle('window-set-mini-mode', (event, enable) => {
-    if (!mainWindow) return false;
+  function applyWindowPin(flag) {
+    if (mainWindow.isAlwaysOnTop() === !!flag) return;
+    mainWindow.setAlwaysOnTop(!!flag);
+    // Windows can demote the default floating level when placing it behind the taskbar.
+    if (flag && process.platform === 'win32' && !mainWindow.isAlwaysOnTop()) {
+      mainWindow.setAlwaysOnTop(true, 'pop-up-menu');
+    }
+  }
+
+  ipcMain.handle('window-set-mini-mode', async (event, enable, pin) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    enable = !!enable;
+    if (enable === isMiniMode || mainWindow.presentationChanging) return isMiniMode;
+    if (enable && (isWindowFullscreen || isWindowMaximized || mainWindow.isFullScreen() || mainWindow.isMaximized())) {
+      const win = mainWindow;
+      const restored = await new Promise(resolve => {
+        const timeout = setTimeout(() => resolve(false), 1200);
+        restoreWindow(() => { clearTimeout(timeout); resolve(true); });
+      });
+      if (!restored || mainWindow !== win || win.isDestroyed()) return false;
+    }
     if (enable) {
-      if (!isMiniMode) {
-        normalBounds = mainWindow.getBounds();
-      }
+      normalBounds = mainWindow.getBounds();
+      currentSnapState = null;
+      hideSnapGhost();
       isMiniMode = true;
-      mainWindow.setMinimumSize(480, 88);
-      mainWindow.setMaximumSize(10000, 88);
-      const targetWidth = Math.max(580, Math.min(normalBounds ? normalBounds.width : 780, 820));
-      const targetX = normalBounds ? Math.round(normalBounds.x + (normalBounds.width - targetWidth) / 2) : 100;
-      const targetY = normalBounds ? normalBounds.y : 100;
-      mainWindow.setBounds({ x: targetX, y: targetY, width: targetWidth, height: 88 });
-      mainWindow.setAlwaysOnTop(true);
-      return true;
+      const width = Math.max(580, Math.min(normalBounds.width, 820));
+      const x = Math.round(normalBounds.x + (normalBounds.width - width) / 2);
+      mainWindow.setBounds({ x, y: normalBounds.y, width, height: 88 }, false);
     } else {
       isMiniMode = false;
-      mainWindow.setAlwaysOnTop(false);
-      mainWindow.setMaximumSize(10000, 10000);
-      mainWindow.setMinimumSize(900, 640);
-      const restoreBounds = normalBounds || { width: 1180, height: 780 };
-      mainWindow.setBounds(restoreBounds);
-      return false;
+      mainWindow.setBounds(normalBounds || { width: 1180, height: 780 }, false);
+      normalBounds = null;
     }
+    applyWindowPin(pin ?? enable);
+    return isMiniMode;
   });
 
   ipcMain.handle('window-is-mini-mode', () => isMiniMode);
 
   ipcMain.handle('window-set-always-on-top', (event, flag) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setAlwaysOnTop(!!flag);
+      applyWindowPin(flag);
       return mainWindow.isAlwaysOnTop();
     }
     return false;

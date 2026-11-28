@@ -294,9 +294,11 @@ class Visualizer {
     };
 
     this.performSyncResize = () => {
-      if (!this.canvas) return;
+      this.canvasSizePending = true;
+    };
+    this.syncCanvasSize = () => {
       const rect = this.canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
+      if (!rect.width || !rect.height) return false;
 
       this.applyVisualColor();
       const q = this.tuning?.quality || 'balanced';
@@ -324,6 +326,7 @@ class Visualizer {
         this.ctx.imageSmoothingQuality = 'high';
       }
       this.invalidateCoverMetrics();
+      return true;
     };
 
     let resizeTimer = null;
@@ -477,8 +480,7 @@ class Visualizer {
     let frameCount = 0;
     let fpsTimer = performance.now();
     const loop = (currentTime) => {
-      this.render();
-      frameCount++;
+      if (this.render(currentTime) !== false) frameCount++;
       if (currentTime - fpsTimer >= 350) {
         this.currentFps = Math.round((frameCount * 1000) / (currentTime - fpsTimer));
         frameCount = 0;
@@ -774,20 +776,30 @@ class Visualizer {
     return this.audioProcessor.processedFreqs[i0] * (1 - frac) + this.audioProcessor.processedFreqs[i1] * frac;
   }
 
-  render() {
-    if (!this.ctx || !this.width || !this.height) return;
-    if (this.isEnabled === false) return;
-
-    if (this.isFrozenForTransition || this.isPaused || document.hidden) {
+  render(frame) {
+    if (!this.ctx || this.isEnabled === false) return false;
+    const classes = document.body?.classList;
+    if (this.isFrozenForTransition || this.isPaused || document.hidden ||
+        window.glasswaveFrameClock?.background || window.glasswaveFrameClock?.moving ||
+        classes?.contains('direct-interaction') ||
+        classes?.contains('mini-bar-mode')) {
       this._lastWaveTime = null;
-      return;
+      return false;
     }
 
     const playerView = document.getElementById('view-player');
     if (playerView && playerView.style.display === 'none') {
       this._lastWaveTime = null;
-      return;
+      return false;
     }
+
+    // A bitmap size change erases the last frame. Commit it only when we can
+    // paint the replacement in this same call, including after a window drag.
+    if (this.canvasSizePending) {
+      if (!this.syncCanvasSize()) return false;
+      this.canvasSizePending = false;
+    }
+    if (!this.width || !this.height) return false;
 
     const now = performance.now();
     this._waveFrameScale = this._lastWaveTime == null ? 1 : Math.min(3, Math.max(0, (now - this._lastWaveTime) / (1000 / 60)));
@@ -797,7 +809,7 @@ class Visualizer {
     // A full clear lets Skia discard obsolete draw commands and avoids retained edge pixels.
     ctx.clearRect(0,0,this.width,this.height);
 
-    const sourceAudio = this.audioEngine ? this.audioEngine.getAudioData() : null;
+    const sourceAudio = this.audioEngine ? this.audioEngine.getAudioData(frame) : null;
     const isPlaying = this.audioEngine ? this.audioEngine.isPlaying : false;
     const response=this.tuning?.[this.mode];
     const audioData=window.GlassWaveVisualResponse && response?.responseMode && response.responseMode!=='original'

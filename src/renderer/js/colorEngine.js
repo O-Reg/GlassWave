@@ -204,7 +204,15 @@ class ColorEngine {
 
   initCanvas() {
     if (!this.canvas) return;
+    let resizeAfterMove = null;
     const doResize = () => {
+      if (window.glasswaveFrameClock?.moving) {
+        resizeAfterMove ??= requestAnimationFrame(() => {
+          resizeAfterMove = null;
+          doResize();
+        });
+        return;
+      }
       this.width = window.innerWidth;this.height = window.innerHeight;
       // Ambient light is intentionally soft; keep its raster independent of 4K size.
       const scale=Math.min(1,960/this.width,540/this.height);
@@ -358,7 +366,7 @@ class ColorEngine {
       // Slow ambient motion keeps its existing 90Hz budget, independent of 180Hz ribbons.
       if(lastPaint!==null && now-lastPaint<1000/90-.5){requestAnimationFrame(render);return;}
       lastPaint=lastPaint===null?now:lastPaint+Math.max(1,Math.floor((now-lastPaint+.5)/(1000/90)))*(1000/90);
-      if(document.body.classList.contains('direct-interaction')) {
+      if(window.glasswaveFrameClock?.background || document.body.classList.contains('direct-interaction')) {
         requestAnimationFrame(render);
         return;
       }

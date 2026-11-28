@@ -65,11 +65,18 @@ class MouseParallax {
   startLoop() {
     const loop = () => {
       const mini = document.body.classList.contains('mini-bar-mode');
-      if(document.body.classList.contains('direct-interaction')) {requestAnimationFrame(loop);return;}
+      if(window.glasswaveFrameClock?.background || document.body.classList.contains('direct-interaction')) {
+        requestAnimationFrame(loop);
+        return;
+      }
+      const settled = Math.abs(this.targetX - this.currentX) < .0001 && Math.abs(this.targetY - this.currentY) < .0001;
+      if (settled && this.lastMiniLayout === mini) { requestAnimationFrame(loop); return; }
+      this.lastMiniLayout = mini;
+      if (settled) { this.currentX = this.targetX; this.currentY = this.targetY; }
       this.currentX += (this.targetX - this.currentX) * this.lerpSpeed;
       this.currentY += (this.targetY - this.currentY) * this.lerpSpeed;
 
-      if (this.album && !mini) {
+      if (this.album && !mini && this.enabled) {
         // Subtle tilt & translation
         const rotX = -this.currentY * 4.5;
         const rotY = this.currentX * 4.5;

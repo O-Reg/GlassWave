@@ -20,7 +20,7 @@ function fixture(workArea = { x: 0, y: 0, width: 3440, height: 1400 }) {
       isDestroyed: () => false, getBounds: () => ({ ...bounds }), setMinimumSize() {},
       setBounds(value) { bounds = { ...value }; applied.push({ ...value }); },
       setPosition(x, y) { bounds = { ...bounds, x, y }; },
-      webContents: { send: (name, value) => messages.push([name, JSON.parse(JSON.stringify(value))]) }
+      webContents: { on() {}, send: (name, value) => messages.push([name, JSON.parse(JSON.stringify(value))]) }
     },
     screen: { getCursorScreenPoint: () => cursor,
       getDisplayNearestPoint: () => ({ workArea }), getDisplayMatching: () => ({ displayFrequency: 90 }) },
@@ -102,6 +102,28 @@ test('native preview clears when leaving the edge and stays disabled in mini/ful
     assert.equal(f.applied.length, 0);
     f.context[flag] = false;
   }
+});
+
+test('movement pause follows native, mini and pointer drags without affecting clicks', () => {
+  const getMoveStates = f => f.messages.filter(([name]) => name === 'window-moving').map(([, active]) => active);
+  for (const mini of [false, true]) {
+    const f = fixture();
+    f.context.isMiniMode = mini;
+    f.handlers['will-move'](); f.handlers['will-move']();
+    assert.deepEqual(getMoveStates(f), [true]);
+    f.hooks[0x0232]();
+    assert.deepEqual(getMoveStates(f), [true, false]);
+  }
+  const f = fixture();
+  f.ipc['window-drag-start']({}, {}); f.ipc['window-drag-end']();
+  assert.deepEqual(getMoveStates(f), []);
+  f.ipc['window-drag-start']({}, {});
+  f.moveTo(901, 401); f.tick();
+  assert.deepEqual(getMoveStates(f), []);
+  f.moveTo(930, 415); f.tick();
+  assert.deepEqual(getMoveStates(f), [true]);
+  f.handlers.blur();
+  assert.deepEqual(getMoveStates(f), [true, false]);
 });
 
 test('fullscreen and maximized top drags restore below the cursor only after a threshold', () => {

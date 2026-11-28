@@ -1,8 +1,10 @@
 (function (root) {
   'use strict';
   const KEY = 'glasswave_lyrics_settings_v1';
+  const WIDGET_KEY = 'glasswave_lyrics_widget_v1';
+  const present = root.GlassWaveLyricPresentation;
   const PALETTES = { ice: { neighbor: '#4d596d', normal: '#e5f3ff', highlight: '#64eaff' }, purple: { neighbor: '#574c66', normal: '#f5eaff', highlight: '#dc86ff' }, gold: { neighbor: '#645640', normal: '#fff3d0', highlight: '#ffd04b' } };
-  const DEFAULTS = { enabled: false, ...PALETTES.ice, glow: 8, size: 28, neighborSize: 20, translationSize: 28, width: 64, height: 32, rows: 2, translation: true, background: 35, animation: 'karaoke', position: 'below', x: 50, y: 78 };
+  const DEFAULTS = { enabled: false, ...PALETTES.ice, glow: 8, size: 28, neighborSize: 20, translationSize: 28, width: 64, height: 32, rows: 2, translation: true, background: 35, animation: 'karaoke', position: 'below', x: 50, y: 78, damping: 30, layout: 'main', listSide: 'right', listAlign: 'left', listShade: 20, listSize: 22, listTranslationSize: 15 };
   const clamp = (n, min, max, fallback) => Number.isFinite(Number(n)) ? Math.max(min, Math.min(max, Number(n))) : fallback;
   function settings(value = {}) {
     const result = { ...DEFAULTS };
@@ -15,6 +17,13 @@
     const oldPreset = oldPalettes[[value.neighbor, value.normal, value.highlight].join(',')];
     if (oldPreset) Object.assign(result, PALETTES[oldPreset]);
     result.translation = value.translation !== false && value.translation !== 'false';
+    result.damping = clamp(value.damping, 0, 80, DEFAULTS.damping);
+    if (value.layout === 'list') result.layout = 'list';
+    if (value.listSide === 'left') result.listSide = 'left';
+    if (['left', 'center', 'right'].includes(value.listAlign)) result.listAlign = value.listAlign;
+    result.listShade = clamp(value.listShade, 0, 100, DEFAULTS.listShade);
+    result.listSize = clamp(value.listSize, 16, 34, DEFAULTS.listSize);
+    result.listTranslationSize = clamp(value.listTranslationSize, 12, 24, DEFAULTS.listTranslationSize);
     if ([1, 2, 3].includes(Number(value.rows))) result.rows = Number(value.rows);
     if (['none', 'soft', 'karaoke'].includes(value.animation)) result.animation = value.animation;
     if (['below', 'bottom', 'custom'].includes(value.position)) result.position = value.position;
@@ -24,7 +33,10 @@
     constructor(audioEngine, ui) {
       this.engine = audioEngine; this.ui = ui; this.audio = audioEngine.audio;
       try { this.settings = settings(JSON.parse(localStorage.getItem(KEY) || '{}')); } catch { this.settings = settings(); }
-      this.document = null; this.trackPath = ''; this.generation = 0; this.frame = null; this.lastFrame = 0; this.index = -2; this.wordNodes = [];
+      try { this.widgetPrefs = present.widgetSettings(JSON.parse(localStorage.getItem(WIDGET_KEY) || '{}') || {}); }
+      catch { this.widgetPrefs = present.widgetSettings(); }
+      this.fillClock = new present.FillClock();
+      this.document = null; this.trackPath = ''; this.generation = 0; this.frame = null; this.lastFrame = null; this.index = -2; this.wordNodes = [];
       this.button = document.getElementById('btn-toggle-lyrics');
       this.stage = document.createElement('section'); this.stage.className = 'lyrics-stage'; this.stage.hidden = true;
       this.stage.setAttribute('aria-label', '同步歌词');
@@ -32,7 +44,9 @@
       this.resizeHandle = document.createElement('button'); this.resizeHandle.className = 'lyrics-resize-handle'; this.resizeHandle.type = 'button'; this.resizeHandle.setAttribute('aria-label', '调整歌词框大小'); this.resizeHandle.title = '拖动调整宽高；方向键微调'; this.resizeHandle.textContent = '◢'; this.resizeHandle.hidden = true;
       this.lockHandle = document.createElement('button'); this.lockHandle.className = 'lyrics-lock-handle'; this.lockHandle.type = 'button'; this.lockHandle.textContent = '完成并锁定'; this.lockHandle.hidden = true;
       document.getElementById('view-player').appendChild(this.stage);
+      this.list = new root.GlassWaveLyricsList(this.stage.parentElement, ms => this.engine.seek(Math.max(0, ms + (this.offset || 0)) / 1000));
       this.buildPanel(); this.bind(); this.applySettings();
+      this.syncWidget();
       this.resizeObserver = new ResizeObserver(() => this.updatePlacement());
       this.resizeObserver.observe(this.stage.parentElement);
       this.resizeObserver.observe(document.getElementById('track-meta'));
@@ -44,24 +58,64 @@
     }
     save() { localStorage.setItem(KEY, JSON.stringify(this.settings)); }
     applySettings() {
-      this.stage.hidden = !this.settings.enabled;
+      const listMode = this.settings.layout === 'list';
+      const listVisible = this.settings.enabled && listMode;
+      this.stage.hidden = !this.settings.enabled || listMode;
+      this.list.element.hidden = !listVisible;
+      this.stage.parentElement.classList.toggle('lyrics-list-layout', listVisible);
+      this.stage.parentElement.dataset.lyricsSide = this.settings.listSide;
+      if (listMode && this.positioning) this.setPositioning(false);
+      this.list.element.dataset.align = this.settings.listAlign;
+      this.list.element.dataset.animation = this.settings.animation;
+      this.panel.parentElement.style.setProperty('--lyric-list-shade', String(this.settings.listShade / 100));
+      this.list.element.style.setProperty('--lyric-list-size', this.settings.listSize + 'px');
+      this.list.element.style.setProperty('--lyric-list-translation-size', this.settings.listTranslationSize + 'px');
+      this.panel.querySelector('#lyrics-list-controls').hidden = !listMode;
+      this.panel.querySelector('#lyrics-position-controls').hidden = listMode;
       this.stage.dataset.position = this.settings.position;
       this.stage.dataset.rows = String(this.settings.rows);
       this.stage.dataset.animation = this.settings.animation;
       this.stage.style.setProperty('--lyric-background', String(this.settings.background / 100));
-      for (const [k, v] of Object.entries({ '--lyric-neighbor': this.settings.neighbor, '--lyric-normal': this.settings.normal, '--lyric-highlight': this.settings.highlight, '--lyric-neighbor-ratio': this.settings.neighborSize / this.settings.size, '--lyric-translation-ratio': this.settings.translationSize / this.settings.size, '--lyric-glow': `${this.settings.glow}px`, '--lyric-size': `${this.settings.size}px`, '--lyric-x': `${this.settings.x}%`, '--lyric-y': `${this.settings.y}%` })) this.stage.style.setProperty(k, v);
+      for (const [k, v] of Object.entries({ '--lyric-neighbor': this.settings.neighbor, '--lyric-normal': this.settings.normal, '--lyric-highlight': this.settings.highlight, '--lyric-neighbor-ratio': this.settings.neighborSize / this.settings.size, '--lyric-translation-ratio': this.settings.translationSize / this.settings.size, '--lyric-glow': `${this.settings.glow}px`, '--lyric-size': `${this.settings.size}px`, '--lyric-x': `${this.settings.x}%`, '--lyric-y': `${this.settings.y}%` })) {
+        this.stage.style.setProperty(k, v);
+        this.list.element.style.setProperty(k, v);
+      }
       this.button.classList.toggle('active', this.settings.enabled); this.button.setAttribute('aria-pressed', String(this.settings.enabled));
       this.button.title = `歌词：${this.settings.enabled ? '已开启' : '已关闭'}（右键打开设置）`;
-      for (const k of ['neighbor', 'normal', 'highlight', 'glow', 'size', 'neighborSize', 'translationSize', 'width', 'height', 'rows', 'translation', 'background', 'animation', 'position']) {
+      for (const k of ['neighbor', 'normal', 'highlight', 'glow', 'size', 'neighborSize', 'translationSize', 'width', 'height', 'rows', 'translation', 'background', 'animation', 'position', 'layout', 'listSide', 'listAlign', 'listShade', 'listSize', 'listTranslationSize', 'damping']) {
         const el = this.panel.querySelector(`[data-lyric-setting="${k}"]`); if (el) el.value = this.settings[k];
-        const value = this.panel.querySelector(`[data-lyric-value="${k}"]`); if (value) { const n = this.settings[k]; const display = typeof n === 'number' && !Number.isInteger(n) ? n.toFixed(1) : n; value.textContent = display + (['background', 'width', 'height'].includes(k) ? '%' : ['size', 'neighborSize', 'translationSize', 'glow'].includes(k) ? 'px' : ''); }
+        const value = this.panel.querySelector(`[data-lyric-value="${k}"]`); if (value) { const n = this.settings[k]; const display = typeof n === 'number' && !Number.isInteger(n) ? n.toFixed(1) : n; value.textContent = display + (['background', 'width', 'height', 'listShade'].includes(k) ? '%' : ['size', 'neighborSize', 'translationSize', 'listSize', 'listTranslationSize', 'glow'].includes(k) ? 'px' : k === 'damping' ? 'ms' : ''); }
       }
-      this.index = -2; this.render(true); this.updatePlacement(); this.schedule();
+      this.index = -2;
+      this.fillClock.reset();
+      this.render(true); this.updatePlacement(); this.schedule();
+      this.publishWidgetDocument();
+      this.publishWidgetClock(true);
     }
     buildPanel() {
       this.panel = document.createElement('section'); this.panel.className = 'lyrics-settings-panel'; this.panel.hidden = true; this.panel.setAttribute('aria-label', '歌词设置');
       this.panel.innerHTML = `<header><button type="button" id="lyrics-close" aria-label="关闭歌词设置">×</button><strong>歌词设置</strong><button type="button" id="lyrics-reset" title="恢复歌词外观、位置与当前歌曲时间偏移，不删除歌词或译文">重置</button></header>
         <div class="lyrics-settings-scroll">
+        <label>显示布局<select data-lyric-setting="layout"><option value="main">主词 · 自定义框</option><option value="list">滚动歌词 · 固定排版</option></select></label>
+        <div class="lyrics-settings-group" id="lyrics-list-controls" hidden>
+          <p class="lyrics-help">滚轮或上下拖动歌词可浏览整首。点「回到当前句」恢复跟随。</p>
+          <label>歌词区域<select data-lyric-setting="listSide"><option value="right">右侧歌词 · 左侧封面</option><option value="left">左侧歌词 · 右侧封面</option></select></label>
+          <label>文字对齐<select data-lyric-setting="listAlign"><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select></label>
+          <label>滚动歌词字号<output data-lyric-value="listSize"></output><input type="range" min="16" max="34" step="1" data-lyric-setting="listSize" aria-label="滚动歌词字号"></label>
+          <label>滚动译文字号<output data-lyric-value="listTranslationSize"></output><input type="range" min="12" max="24" step="1" data-lyric-setting="listTranslationSize" aria-label="滚动歌词译文字号"></label>
+          <label>羽化底色<output data-lyric-value="listShade"></output><input type="range" min="0" max="100" step="1" data-lyric-setting="listShade" aria-label="滚动歌词羽化底色"></label>
+        </div>
+        <label>逐字高亮阻尼<output data-lyric-value="damping"></output><input type="range" min="0" max="80" step="5" data-lyric-setting="damping" aria-label="逐字高亮阻尼"></label>
+        <details class="lyrics-widget-settings">
+          <summary>桌面歌词组件</summary>
+          <label class="lyrics-widget-check"><input type="checkbox" data-widget-setting="enabled"> 显示桌面歌词</label>
+          <label class="lyrics-widget-check"><input type="checkbox" data-widget-setting="pinned"> 保持置顶</label>
+          <div class="lyrics-color-presets"><button type="button" data-widget-palette="ice">冰蓝</button><button type="button" data-widget-palette="purple">荧紫</button><button type="button" data-widget-palette="gold">暖金</button></div>
+          <label>普通文字<input type="color" data-widget-setting="normal" aria-label="桌面歌词普通颜色"></label>
+          <label>逐字高亮<input type="color" data-widget-setting="highlight" aria-label="桌面歌词高亮颜色"></label>
+          <label>暗色底板<output data-widget-value="background"></output><input type="range" min="0" max="85" step="5" data-widget-setting="background" aria-label="桌面歌词背景不透明度"></label>
+          <label>桌面字号<output data-widget-value="size"></output><input type="range" min="18" max="42" step="1" data-widget-setting="size" aria-label="桌面歌词字号"></label>
+        </details>
         <p id="lyrics-source" role="status">选择一首歌曲后可导入歌词。</p>
         <button class="glass-pill-btn" id="lyrics-import">为当前歌曲导入歌词</button>
         <button class="glass-pill-btn" id="lyrics-translation-import">为当前歌曲导入译文</button>
@@ -72,6 +126,7 @@
         <label>卡拉 OK 填色<input type="color" data-lyric-setting="highlight" aria-label="歌词高亮颜色"></label>
         <div class="lyrics-color-presets"><button data-lyric-palette="ice">冰蓝荧光</button><button data-lyric-palette="purple">紫色荧光</button><button data-lyric-palette="gold">暖金荧光</button></div>
         <label>荧光强度<output data-lyric-value="glow"></output><input type="range" min="0" max="24" step="1" data-lyric-setting="glow" aria-label="歌词荧光强度"></label>
+        <div class="lyrics-settings-group" id="lyrics-position-controls">
         <label>文字大小<output data-lyric-value="size"></output><input type="range" min="16" max="64" step="1" data-lyric-setting="size" aria-label="歌词文字大小"></label>
         <label>译文字号<output data-lyric-value="translationSize"></output><input type="range" min="12" max="64" step="1" data-lyric-setting="translationSize" aria-label="歌词译文字号"></label>
         <label>前后句字号<output data-lyric-value="neighborSize"></output><input type="range" min="12" max="64" step="1" data-lyric-setting="neighborSize" aria-label="歌词前后句字号"></label>
@@ -79,19 +134,44 @@
         <label>歌词框高度<output data-lyric-value="height"></output><input type="range" min="12" max="85" step="1" data-lyric-setting="height" aria-label="歌词框高度"></label>
         <p class="lyrics-help">框宽、高度和字号独立保存，不改变封面。长句先换行；装不下时仅临时等比例缩小歌词，放大框后恢复原字号。</p>
         <label>显示句子<select data-lyric-setting="rows"><option value="2">当前句与下一句</option><option value="3">当前句与前后句</option><option value="1">只显示当前句</option></select></label>
-        <label>译文显示<select data-lyric-setting="translation"><option value="true">同时显示原文与译文</option><option value="false">只显示原文</option></select></label>
-        <p class="lyrics-help">译文随原文切句，不逐词高亮。可导入 TXT（每句一行，行数与原文一致）或相同版本的时间轴译文。</p>
-        <label>暗色背景不透明度<output data-lyric-value="background"></output><input type="range" min="0" max="100" step="1" data-lyric-setting="background" aria-label="歌词背景不透明度"></label>
-        <label>表现方式<select data-lyric-setting="animation"><option value="karaoke">卡拉 OK · 逐字填色</option><option value="soft">柔和切句 · 逐句高亮</option><option value="none">无过渡 · 逐句高亮</option></select></label>
         <label>画面位置<select data-lyric-setting="position"><option value="below">歌曲信息下方</option><option value="bottom">画面底部</option><option value="custom">自定义位置</option></select></label>
         <button class="glass-pill-btn" id="lyrics-position" aria-pressed="false">调整位置与大小</button>
-        <p class="lyrics-help">开启后设置页暂时收起。拖动框内移动，拖右下角调整宽高，点框上的“完成并锁定”结束。颜色、框大小和字号随自定义皮肤保存。</p>
+        <label>暗色背景不透明度<output data-lyric-value="background"></output><input type="range" min="0" max="100" step="1" data-lyric-setting="background" aria-label="歌词背景不透明度"></label>
+        <p class="lyrics-help">拖动框内移动，拖右下角调整宽高。颜色、框大小和字号随自定义皮肤保存。</p>
+        </div>
+        <label>译文显示<select data-lyric-setting="translation"><option value="true">同时显示原文与译文</option><option value="false">只显示原文</option></select></label>
+        <p class="lyrics-help">译文随原文切句，不逐词高亮。可导入 TXT（每句一行，行数与原文一致）或相同版本的时间轴译文。</p>
+        <label>表现方式<select data-lyric-setting="animation"><option value="karaoke">卡拉 OK · 逐字填色</option><option value="soft">柔和切句 · 逐句高亮</option><option value="none">无过渡 · 逐句高亮</option></select></label>
         <label>歌词延后<output id="lyrics-offset-value">0ms</output><input id="lyrics-offset" type="range" min="-5000" max="5000" step="50" value="0" aria-label="当前歌曲歌词延后"></label>
         <p class="lyrics-help">正值让歌词晚出现，负值让歌词提前。只针对当前歌曲保存，不写入皮肤。</p>
         </div>`;
       document.getElementById('app-shell').appendChild(this.panel);
     }
     bind() {
+      for (const input of this.panel.querySelectorAll('[data-widget-setting]')) {
+        input.addEventListener('input', () => {
+          const inputValue = input.type === 'checkbox' ? input.checked : input.type === 'range' ? input.valueAsNumber : input.value;
+          const wasEnabled = this.widgetPrefs.enabled;
+          this.saveWidget({ [input.dataset.widgetSetting]: inputValue });
+          if (!wasEnabled && this.widgetPrefs.enabled && !this.document) this.setTrack(this.engine.currentTrack, true);
+        });
+      }
+      for (const button of this.panel.querySelectorAll('[data-widget-palette]')) {
+        button.onclick = () => this.saveWidget(present.palettes[button.dataset.widgetPalette]);
+      }
+      root.glasswaveAPI?.onLyricsWidgetEvent?.(event => {
+        if (event.type === 'closed') this.saveWidget({ enabled: false });
+        if (event.type === 'pin') this.saveWidget({ pinned: !this.widgetPrefs.pinned });
+        if (event.type === 'position') {
+          this.widgetPrefs = present.widgetSettings({ ...this.widgetPrefs, x: event.x, y: event.y });
+          localStorage.setItem(WIDGET_KEY, JSON.stringify(this.widgetPrefs));
+        }
+        if (event.type === 'palette') {
+          const options = Object.values(present.palettes);
+          const index = options.findIndex(p => p.normal === this.widgetPrefs.normal && p.highlight === this.widgetPrefs.highlight);
+          this.saveWidget(options[(index + 1) % options.length]);
+        }
+      });
       this.panel.querySelector('#lyrics-folder').onclick = async () => {
         const result = await window.glasswaveAPI.chooseLyricsFolder();
         if (result.error) { this.panel.querySelector('#lyrics-source').textContent = result.error; return; }
@@ -135,16 +215,32 @@
         if (!this.trackPath) return;
         let map = {}; try { map = JSON.parse(localStorage.getItem('glasswave_lyrics_track_offsets') || '{}'); } catch {}
         map[this.trackPath] = Number(e.target.value); localStorage.setItem('glasswave_lyrics_track_offsets', JSON.stringify(map));
-        this.offset = Number(e.target.value); this.panel.querySelector('#lyrics-offset-value').textContent = `${this.offset}ms`; this.render(true);
+        this.offset = Number(e.target.value); this.panel.querySelector('#lyrics-offset-value').textContent = `${this.offset}ms`; this.render(true); this.publishWidgetClock(true);
       };
       document.addEventListener('keydown', e => { if (e.key === 'Escape' && (!this.panel.hidden || this.positioning)) { e.stopImmediatePropagation(); this.closePanel(); } }, true);
-      for (const event of ['timeupdate', 'seeked', 'seeking', 'loadedmetadata', 'pause', 'ended', 'play']) this.audio.addEventListener(event, () => { this.render(event === 'seeking' || event === 'seeked'); this.schedule(); });
+      for (const event of ['timeupdate', 'seeked', 'seeking', 'loadedmetadata', 'pause', 'ended', 'play', 'playing', 'waiting', 'ratechange']) {
+        this.audio.addEventListener(event, () => {
+          const sync = event !== 'timeupdate';
+          if (sync) this.fillClock.reset();
+          if (this.canRender() && (sync || this.frame === null)) this.render(sync);
+          this.publishWidgetClock(sync);
+          this.schedule();
+        });
+      }
       for (const event of ['emptied', 'loadstart']) this.audio.addEventListener(event, () => {
         if ((this.engine.currentTrack?.path || '') !== this.trackPath) this.setTrack(this.engine.currentTrack);
         this.schedule();
       });
       document.addEventListener('visibilitychange', () => { if (document.hidden) this.cancelFrame(); else { this.render(true); this.schedule(); } });
+      root.glasswaveAPI?.onAnimationBackground?.(background => {
+        if (!background) this.render(true);
+        this.schedule();
+      });
       window.glasswaveAPI?.onAnimationPaused?.(paused => { this.suspended = !!paused; if (paused) this.cancelFrame(); else { this.render(true); this.schedule(); } });
+      window.glasswaveAPI?.onWindowMoving?.(moving => {
+        if (!moving && this.canRender()) this.render(true);
+        this.schedule();
+      });
       this.stage.addEventListener('pointerdown', e => {
         if (!this.positioning || e.button !== 0) return;
         if (e.target.closest('.lyrics-lock-handle')) return;
@@ -182,6 +278,45 @@
       });
       document.querySelector('.glass-player-bar')?.addEventListener('transitionend', () => this.updatePlacement());
     }
+    saveWidget(changes) {
+      this.widgetPrefs = present.widgetSettings({ ...this.widgetPrefs, ...changes });
+      localStorage.setItem(WIDGET_KEY, JSON.stringify(this.widgetPrefs));
+      this.syncWidget();
+    }
+    syncWidget() {
+      const prefs = this.widgetPrefs;
+      for (const input of this.panel.querySelectorAll('[data-widget-setting]')) {
+        const value = prefs[input.dataset.widgetSetting];
+        if (input.type === 'checkbox') input.checked = value;
+        else input.value = value;
+      }
+      this.panel.querySelector('[data-widget-value="background"]').textContent = prefs.background + '%';
+      this.panel.querySelector('[data-widget-value="size"]').textContent = prefs.size + 'px';
+      root.glasswaveAPI?.configureLyricsWidget?.(prefs);
+      if (prefs.enabled && !this.widgetSubscribed) {
+        this.publishWidgetDocument();
+        this.publishWidgetClock(true);
+      }
+      this.widgetSubscribed = prefs.enabled;
+    }
+    publishWidgetDocument() {
+      if (!this.widgetPrefs?.enabled) return;
+      root.glasswaveAPI?.publishLyricsWidgetDocument?.({
+        document: this.document, message: this.trackPath ? '暂无同步歌词' : '等待播放',
+        translation: this.settings.translation, karaoke: this.settings.animation === 'karaoke', damping: this.settings.damping
+      });
+    }
+    playingRate() {
+      return this.audio.paused || this.audio.ended || this.audio.seeking || this.audio.readyState < 3 ? 0 : Number(this.audio.playbackRate ?? 1);
+    }
+    publishWidgetClock(reset = false) {
+      if (!this.widgetPrefs?.enabled) return;
+      const rate = this.playingRate();
+      root.glasswaveAPI?.publishLyricsWidgetClock?.({
+        ms: Math.max(0, (Number(this.audio.currentTime) || 0) * 1000), stamp: Date.now(),
+        offset: this.offset || 0, rate, playing: rate > 0, reset
+      });
+    }
     openPanel() {
       this.panel.hidden = false; document.body.classList.add('lyrics-settings-open');
       this.panel.querySelector('#lyrics-close').focus();
@@ -205,8 +340,23 @@
     }
     applyPalette(name) { if (!PALETTES[name]) return; Object.assign(this.settings, PALETTES[name]); this.save(); this.applySettings(); }
     updatePlacement() {
+      if (root.glasswaveFrameClock?.moving) return;
       this.stage.parentElement.classList.remove('lyrics-active-layout');
-      if (this.stage.hidden) return;
+      if (this.stage.hidden) {
+        if (this.list && !this.list.element.hidden && document.body.matches('.window-fullscreen,.is-maximized,.visualizer-fullscreen-active')) {
+          const shell = this.panel.parentElement;
+          const stage = this.stage.parentElement.getBoundingClientRect();
+          if (stage.height) {
+            const top = shell.getBoundingClientRect().top;
+            for (const [key, y] of [['--lyrics-stage-start', stage.top], ['--lyrics-stage-end', stage.bottom]]) {
+              const value = (y - top) + 'px';
+              if (shell.style.getPropertyValue(key) !== value) shell.style.setProperty(key, value);
+            }
+          }
+        }
+        this.list?.center();
+        return;
+      }
       const rect = this.stage.parentElement.getBoundingClientRect(); if (!rect.height) return;
       const bar = document.querySelector('.glass-player-bar');
       const barRect = bar?.getBoundingClientRect(), barStyle = bar && getComputedStyle(bar);
@@ -278,7 +428,9 @@
       this.panel.querySelector('#lyrics-translation-import').disabled = !trackPath;
       this.message = trackPath ? '暂无歌词 · 右键字幕图标导入歌词' : '选择歌曲后显示歌词'; this.render(true);
       this.panel.querySelector('#lyrics-source').textContent = trackPath ? '尚未载入歌词' : '选择一首歌曲后可导入歌词。';
-      if (!trackPath || !this.settings.enabled && this.panel.hidden || !window.glasswaveAPI?.loadLyrics) return;
+      this.publishWidgetDocument();
+      this.publishWidgetClock(true);
+      if (!trackPath || (!this.settings.enabled && !this.widgetPrefs?.enabled && this.panel.hidden) || !window.glasswaveAPI?.loadLyrics) return;
       this.message = '正在读取歌词…'; this.render(true);
       try {
         const result = await window.glasswaveAPI.loadLyrics(trackPath);
@@ -293,7 +445,11 @@
       this.panel.querySelector('#lyrics-source').textContent = doc ? `${this.source} · ${doc.format} · ${doc.wordTimed ? '逐字同步' : doc.timed ? '逐句同步' : '无时间轴，手动滚动'}` : this.message;
       if (result?.translationSource) this.panel.querySelector('#lyrics-source').textContent += ` · 译文：${result.translationSource}`;
       if (result?.translationError) this.panel.querySelector('#lyrics-source').textContent += ` · ${result.translationError}`;
-      this.index = -2; this.render(true); this.schedule();
+      this.index = -2;
+      this.fillClock?.reset();
+      this.render(true); this.schedule();
+      this.publishWidgetDocument();
+      this.publishWidgetClock(true);
     }
     async import(translation = false) {
       const trackPath = this.engine.currentTrack?.path;
@@ -307,23 +463,48 @@
       } catch (e) { this.ui.showToast(e.message); }
       finally { button.disabled = !this.engine.currentTrack?.path; }
     }
-    cancelFrame() { if (this.frame !== null) cancelAnimationFrame(this.frame); this.frame = null; }
-    schedule() {
-      if (!this.settings.enabled || !this.document?.timed || this.audio.paused || this.audio.ended || document.hidden || this.suspended || this.ui.currentView !== 'player') { this.cancelFrame(); return; }
-      if (this.frame !== null) return;
-      this.frame = requestAnimationFrame(now => { this.frame = null; if (now - this.lastFrame >= 1000 / 60) { this.lastFrame = now; this.render(); } this.schedule(); });
+    canRender() {
+      const clock = root.glasswaveFrameClock;
+      return this.settings.enabled && !document.hidden && !this.suspended && !clock?.moving && !clock?.background &&
+        !document.body?.classList.contains('mini-bar-mode') && this.ui?.currentView === 'player';
     }
-    render(immediate = false) {
-      if (!this.settings.enabled) return;
+    cancelFrame() {
+      if (this.frame !== null) (root.glasswaveFrameClock?.cancelNativeFrame || cancelAnimationFrame)(this.frame);
+      this.frame = this.lastFrame = null;
+      this.fillClock?.reset();
+    }
+    schedule() {
+      if (!this.canRender() || !this.document?.timed || !this.playingRate()) { this.cancelFrame(); return; }
+      if (this.frame !== null) return;
+      this.frame = (root.glasswaveFrameClock?.requestNativeFrame || requestAnimationFrame)(now => {
+        this.frame = null;
+        const next = present.frameDeadline(this.lastFrame, now, this.document?.wordTimed && this.settings.animation === 'karaoke' ? 120 : 60);
+        if (this.canRender() && next !== null) { this.lastFrame = next; this.render(false, now); }
+        this.schedule();
+      });
+    }
+    render(immediate = false, now = root.performance?.now() ?? 0) {
+      if (!this.settings.enabled || root.glasswaveFrameClock?.moving) return;
       const timing = root.GlassWaveLyricTiming, doc = this.document;
+      const message = this.message || '选择歌曲后显示歌词';
+      const ms = Math.max(0, (Number(this.audio.currentTime) || 0) * 1000 - (this.offset || 0));
+      const index = doc?.timed ? timing.locate(doc.lines, ms) : -1;
+      const karaoke = this.settings.animation === 'karaoke';
+      const isList = this.settings.layout === 'list';
+      if (immediate) this.fillClock?.reset();
+      const smooth = doc?.timed && karaoke && !immediate ?
+        (this.fillClock ||= new present.FillClock()).sample(ms, now, this.playingRate(), this.settings.damping) : ms;
+      if (isList) {
+        this.list.setDocument(doc, this.settings, message);
+        this.list.render(index, ms, smooth, karaoke, immediate);
+        return;
+      }
       if (!doc) { if (this.index !== -3 || immediate) { this.content.textContent = this.message || '选择歌曲后显示歌词'; this.content.classList.remove('is-plain-text'); this.stage.classList.add('is-empty'); this.index = -3; this.mountHandles(); } return; }
       this.stage.classList.remove('is-empty');
       if (!doc.timed) {
         if (this.index !== -4 || immediate) { this.content.replaceChildren(); this.content.classList.add('is-plain-text'); const list = document.createElement('div'); list.className = 'lyrics-scroll-container'; doc.lines.forEach(l => { const p = document.createElement('p'); p.textContent = l.text; list.appendChild(p); if (this.settings.translation && l.translation) { const t = document.createElement('p'); t.className = 'lyric-translation'; t.textContent = l.translation; list.appendChild(t); } }); this.content.appendChild(list); this.index = -4; this.mountHandles(); this.updatePlacement(); }
         return;
       }
-      const ms = Math.max(0, (Number(this.audio.currentTime) || 0) * 1000 - (this.offset || 0));
-      const index = timing.locate(doc.lines, ms);
       if (index !== this.index || immediate) {
         this.index = index; this.content.replaceChildren(); this.content.classList.remove('is-plain-text'); this.wordNodes = [];
         const line = doc.lines[index];
@@ -339,9 +520,8 @@
         if (this.settings.rows === 3) neighbor(doc.lines[index - 1], 'lyric-previous');
         const active = document.createElement('div'); active.className = 'lyric-current';
         if (line) {
-          if (line.words.length && this.settings.animation === 'karaoke') {
-            line.words.forEach(w => { const word = document.createElement('span'); word.className = 'lyric-word'; word.textContent = w.text; const fill = document.createElement('span'); fill.className = 'lyric-word-fill'; fill.textContent = w.text; fill.setAttribute('aria-hidden', 'true'); word.appendChild(fill); active.appendChild(word); this.wordNodes.push({ fill, word: w, progress: -1 }); });
-          } else { active.textContent = line.text; active.classList.add('lyric-line-highlight'); }
+          if (line.words.length && karaoke) this.wordNodes = present.mountLine(active, line, true);
+          else { active.textContent = line.text; active.classList.add('lyric-line-highlight'); }
         } else active.textContent = '♪';
         this.content.appendChild(active);
         if (this.settings.translation && line?.translation) { const translation = document.createElement('div'); translation.className = 'lyric-translation'; translation.textContent = line.translation; this.content.appendChild(translation); }
@@ -353,10 +533,7 @@
           this.content.animate([{ opacity: 0.65, transform: 'translateY(5px)' }, { opacity: 1, transform: 'translateY(0)' }], { duration: 160, easing: 'ease-out' });
         } else this.content.getAnimations().forEach(a => a.cancel());
       }
-      for (const item of this.wordNodes) {
-        const progress = Math.round(timing.wordProgress(item.word, ms) * 1000) / 1000;
-        if (progress !== item.progress) { item.fill.style.clipPath = `inset(0 ${(1 - progress) * 100}% 0 0)`; item.progress = progress; }
-      }
+      present.paintWords(this.wordNodes, ms, smooth, timing.wordProgress);
     }
   }
   root.GlassWaveLyrics = { LyricsController, settings, DEFAULTS, PALETTES, KEY };

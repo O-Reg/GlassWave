@@ -2,6 +2,10 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('glasswaveAPI', {
   loadLyrics: track => ipcRenderer.invoke('lyrics-load', track),
+  configureLyricsWidget: data => ipcRenderer.send('lyrics-widget-configure', data),
+  publishLyricsWidgetDocument: data => ipcRenderer.send('lyrics-widget-document', data),
+  publishLyricsWidgetClock: data => ipcRenderer.send('lyrics-widget-clock', data),
+  onLyricsWidgetEvent: callback => { ipcRenderer.on('lyrics-widget-event', (_, value) => callback(value)); },
   importLyrics: track => ipcRenderer.invoke('lyrics-import', track),
   importLyricsTranslation: track => ipcRenderer.invoke('lyrics-translation-import', track),
   chooseLyricsFolder: () => ipcRenderer.invoke('lyrics-folder'),
@@ -18,6 +22,8 @@ contextBridge.exposeInMainWorld('glasswaveAPI', {
     return file ? file.path : null;
   },
 
+  onAnimationBackground: callback => ipcRenderer.on('window-animation-background', (_, value) => callback(value)),
+  onWindowMoving: callback => ipcRenderer.on('window-moving', (_, moving) => callback(moving)),
   onAnimationPaused: callback => ipcRenderer.on('window-animation-paused', (_, paused) => callback(paused)),
   compatibleAudioSource: track => ipcRenderer.invoke('audio-compatible-source', track),
   // Window controls
@@ -35,7 +41,7 @@ contextBridge.exposeInMainWorld('glasswaveAPI', {
   endWireframeResize: (bounds) => ipcRenderer.send('window-end-wireframe-resize', bounds),
   getWindowBounds: () => ipcRenderer.invoke('window-get-bounds'),
   onWindowResizedFinal: (callback) => ipcRenderer.on('window-resized-final', (event, bounds) => callback(bounds)),
-  setMiniMode: (flag) => ipcRenderer.invoke('window-set-mini-mode', flag),
+  setMiniMode: (flag, pin) => ipcRenderer.invoke('window-set-mini-mode', flag, pin),
   isMiniMode: () => ipcRenderer.invoke('window-is-mini-mode'),
   dragStartWindow: (coords) => ipcRenderer.send('window-drag-start', coords),
   dragEndWindow: () => ipcRenderer.send('window-drag-end'),

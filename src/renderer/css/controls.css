@@ -327,3 +327,24 @@ body.zen-mode .glass-player-bar {
 .alphabet-letter.disabled { opacity: .25; cursor: default; pointer-events: none; transform: none; }
 .alphabet-letter:focus-visible { outline: 1px solid var(--accent-primary); outline-offset: 1px; }
 #sort-dropdown-menu { max-height: min(380px, calc(100vh - 180px)); overflow-y: auto; overscroll-behavior: contain; }
+
+/* Compact mode follows the native viewport. Keep its shell one strip high while restoring. */
+body.mini-bar-mode #app-shell { max-height:88px; }
+body.mini-bar-mode :is(#view-settings, #view-visualizer-drawer, #zen-floating-actions, #fullscreen-exit-control, .window-resize-handle) {
+  display:none!important;
+}
+body.mini-bar-mode #app-shell #btn-mini-pin.active {
+  color:var(--transport-on, var(--accent-primary))!important;
+  background:rgba(138,196,255,.12);
+}
+body.mini-bar-mode #app-shell .glass-player-bar {
+  backdrop-filter:none!important;
+  -webkit-backdrop-filter:none!important;
+}
+body.mini-mode-transition #app-shell,
+body.mini-mode-transition .glass-player-bar {
+  transition:none!important;
+}
+@media (max-height:100px) {
+  body.mini-mode-transition:not(.mini-bar-mode) #app-shell { visibility:hidden; }
+}
