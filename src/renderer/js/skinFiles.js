@@ -46,8 +46,7 @@
     ui.switchVisualizerMode(runtime.mode);
     ui.visualizer.setIntensity(runtime.intensity);ui.visualizer.setPositionPreset(runtime.position);
     ui.visualizer.setOffsetY(runtime.offsetY);ui.visualizer.setScale(runtime.scale);
-    const enabled=localStorage.getItem('glasswave_visualizer_enabled')!=='false';ui.visualizer.setEnabled(enabled);
-    document.getElementById('btn-toggle-vis')?.classList.toggle('active',enabled);
+    ui.setVisualizerEnabled(localStorage.getItem('glasswave_visualizer_enabled')!=='false');
     ui.saveVisualizerModeControls({intensity:runtime.intensity,position:runtime.position,offsetY:runtime.offsetY,scale:runtime.scale});
     ui.selectVisualizerTuneMode?.(runtime.mode,false);ui.syncVisualizerTuningUI();ui.syncVisualizerCustomizationUI();
     ui.parallax.setEnabled(runtime.mouseParallax!==false);

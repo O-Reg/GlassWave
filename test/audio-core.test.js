@@ -9,7 +9,27 @@ function fixture(){
  const transport=new Transport(context,audio,gain);return {transport,audio,context,writes,params};
 }
 test('seek waits for the fade, coalesces rapid targets and anchors each gain ramp',async()=>{
- const f=fixture();try{const a=f.transport.seek(10),b=f.transport.seek(23);assert.equal(await a,false);assert.equal(f.writes.length,0);assert.equal(await b,true);assert.deepEqual(f.writes,[23]);assert.ok(f.params.some(x=>x[0]==='start'));assert.ok(f.params.some(x=>x[0]==='end'&&x[1]===0));}finally{f.transport.dispose();}
+ const f=fixture();try{const a=f.transport.seek(10),b=f.transport.seek(23);assert.equal(await a,false);assert.equal(f.writes.length,0);assert.equal(await b,true);assert.deepEqual(f.writes,[23]);assert.ok(f.params.some(x=>x[0]==='start'));assert.equal(f.params.filter(x=>x[0]==='end'&&x[1]===0).length,1);}finally{f.transport.dispose();}
+});
+test('buffering holds playback gain, and timeline seeks wait for future audio before fading in',async()=>{
+ const f=fixture();
+ try{
+  f.audio.readyState=2;f.audio.emit('waiting');
+  assert.equal(f.transport.buffering,true);
+  assert.equal(f.params.at(-1)[1],0);
+  f.audio.emit('playing');assert.equal(f.params.at(-1)[1],0);
+  f.audio.readyState=3;f.audio.emit('playing');
+  assert.equal(f.transport.buffering,false);assert.equal(f.params.at(-1)[1],1);
+
+  const fadeCount=f.params.filter(x=>x[0]==='end'&&x[1]===0).length;
+  f.transport.beginScrub();const result=f.transport.endScrub(23);
+  assert.equal(f.params.filter(x=>x[0]==='end'&&x[1]===0).length,fadeCount+1);
+  f.audio.readyState=2;
+  await new Promise(resolve=>setTimeout(resolve,55));
+  assert.deepEqual(f.writes,[23]);assert.equal(f.params.at(-1)[1],0);
+  f.audio.readyState=3;f.audio.emit('canplay');
+  assert.equal(await result,true);assert.equal(f.params.at(-1)[1],1);
+ }finally{f.transport.dispose();}
 });
 test('scrubbing previews silently, commits once, and pause never becomes play after seeking',async()=>{
  const f=fixture();try{f.transport.beginScrub();await new Promise(r=>setTimeout(r,20));assert.equal(f.writes.length,0);assert.equal(await f.transport.endScrub(51),true);assert.deepEqual(f.writes,[51]);f.audio.paused=true;assert.equal(await f.transport.seek(-4),true);assert.equal(f.audio.paused,true);assert.equal(f.audio.currentTime,0);assert.equal(await f.transport.seek(Infinity),false);assert.equal(await f.transport.seek(NaN),false);}finally{f.transport.dispose();}

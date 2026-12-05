@@ -24,6 +24,27 @@ test('file-change bursts bound parser concurrency and queued duplicate paths coa
   assert.equal(max,2);assert.equal(done,100);
  }finally{await scanner.close();}
 });
+test('an unavailable library root preserves prior tracks until a readable scan confirms deletion',async()=>{
+ const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'glasswave-offline-'));
+ const folder=path.join(temporary,'music');
+ const song=path.join(folder,'track.wav');
+ const tracks=new Map([[song,{path:song,mtime:1}]]);
+ let writes=0;
+ const db={tracks,batchRemoveTracks(paths){for(const file of paths) tracks.delete(file);},save(){writes++;}};
+ const scanner=new LibraryScanner(db,{});
+ try {
+  await scanner.scanDirectory(folder);
+  assert.ok(tracks.has(song));assert.equal(writes,0);
+  fs.mkdirSync(folder);
+  await scanner.scanDirectory(folder);
+  assert.ok(!tracks.has(song));
+ } finally {
+  await scanner.close();
+  if(fs.existsSync(folder))fs.rmdirSync(folder);
+  fs.rmdirSync(temporary);
+ }
+ assert.equal(writes,1);
+});
 test('fullscreen restore commits bounds after native exit and publishes one final state',()=>{
  const win=new EventEmitter(),applied=[],sent=[];let fsState=false,max=false;
  Object.assign(win,{isDestroyed:()=>false,isFullScreen:()=>fsState,isMaximized:()=>max,getBounds:()=>({x:0,y:0,width:1000,height:700}),setFullScreen:v=>applied.push(['fullscreen',v]),setBounds:b=>applied.push(['bounds',b]),unmaximize:()=>{max=false;},refreshRoundedShape:()=>applied.push(['shape']),webContents:{send:(...a)=>sent.push(a)}});

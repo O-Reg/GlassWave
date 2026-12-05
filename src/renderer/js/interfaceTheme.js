@@ -7,17 +7,30 @@
   const buttonStyles={neon:'荧光线条（默认）',fine:'轻盈细线',bold:'清晰粗线',soft:'柔光霓虹'};
   const luminance=h=>rgb(h).map(c=>{c/=255;return c<=.04045?c/12.92:((c+.055)/1.055)**2.4;}).reduce((v,c,i)=>v+c*[.2126,.7152,.0722][i],0);
   const contrast=(a,b)=>{const x=luminance(a),y=luminance(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);};
-  const base={buttonStyle:'neon',enabled:false,preset:'dark',...presets.dark,separate:false,sidebar:'#121622',topbar:'#121622',playerbar:'#121622',profiles:[]};
+  const base={buttonStyle:'neon',enabled:false,preset:'dark',...presets.dark,separate:false,sidebar:'#121622',topbar:'#121622',playerbar:'#121622',libraryMenu:null,favorite:'#ff477e',profiles:[]};
+  const requiredColors = ['background','panel','accent','selection','sidebar','topbar','playerbar','favorite'];
+  const independentColors = ['libraryMenu','favorite'];
   let state={...base},section,scheduled=0;
   try{state={...base,...JSON.parse(localStorage.getItem(KEY)||'{}')};}catch{}
-  for(const k of ['background','panel','accent','selection','sidebar','topbar','playerbar'])if(!valid(state[k]))state[k]=base[k];
-  if(!Array.isArray(state.profiles))state.profiles=[];
+  normalizeColors();
+  function normalizeColors() {
+    for (const key of requiredColors) if (!valid(state[key])) state[key] = base[key];
+    if (!valid(state.libraryMenu)) state.libraryMenu = null;
+    if (!Array.isArray(state.profiles)) state.profiles = [];
+  }
+  const fieldColor = key => key === 'libraryMenu'
+    ? state.libraryMenu || (state.enabled ? state.panel : '#151b2a')
+    : state[key];
   function apply(){
     if(!Object.hasOwn(buttonStyles,state.buttonStyle))state.buttonStyle='neon';
     document.body.dataset.buttonStyle=state.buttonStyle;
     document.body.classList.toggle('ui-custom-colors',!!state.enabled);
     document.body.classList.toggle('ui-light-glass',!!state.enabled&&state.preset==='light');
     const style=document.body.style,set=(k,v)=>style.setProperty('--ui-'+k,v);
+    const menu = fieldColor('libraryMenu');
+    set('library-menu-rgb', rgb(menu).join(','));
+    set('library-menu-ink', ink(menu));
+    set('favorite', state.favorite);
     for(const k of ['background','panel','accent','selection','sidebar','topbar','playerbar']){
       const color=['sidebar','topbar','playerbar'].includes(k)&&!state.separate?state.panel:state[k];
       set(k,color);set(k+'-rgb',rgb(color).join(','));set(k+'-ink',ink(color));
@@ -40,7 +53,7 @@
     localStorage.setItem(KEY,JSON.stringify(state));
   }
   function refresh(){if(!section)return;section.querySelector('#ui-button-style').value=state.buttonStyle;section.querySelector('#ui-colors-enabled').checked=state.enabled;section.querySelector('#ui-color-preset').value=presets[state.preset]?state.preset:'custom';section.querySelector('#ui-colors-separate').checked=state.separate;section.querySelector('#ui-color-individual').hidden=!state.separate;
-    for(const el of section.querySelectorAll('[data-color]'))el.value=state[el.dataset.color];
+    for(const el of section.querySelectorAll('[data-color]'))el.value=fieldColor(el.dataset.color);
     const list=section.querySelector('#ui-saved-themes');list.replaceChildren(new Option('选择已保存配色',''));
     state.profiles.forEach((p,i)=>list.add(new Option(p.name,String(i))));
   }
@@ -55,27 +68,51 @@
     for(const [id,label] of Object.entries(buttonStyles))stylePicker.add(new Option(label,id));
     stylePicker.onchange=()=>{state.buttonStyle=stylePicker.value;apply();refresh();};
     const ps=section.querySelector('#ui-color-preset');for(const [key,p] of Object.entries(presets))ps.add(new Option(p.name,key));ps.add(new Option('自定义','custom'));
-    for(const [key,label] of [['background','背景色'],['panel','统一面板色'],['accent','强调 / 进度 / 播放键色'],['selection','歌曲选中色'],['sidebar','侧栏色'],['topbar','顶部栏色'],['playerbar','播放栏色']]){
+    for(const [key,label] of [['background','背景色'],['panel','统一面板色'],['accent','强调 / 进度 / 播放键色'],['selection','歌曲选中色'],['libraryMenu','显示菜单底色'],['favorite','喜欢歌曲爱心色'],['sidebar','侧栏色'],['topbar','顶部栏色'],['playerbar','播放栏色']]){
       const row=document.createElement('div');row.className='ui-theme-row';const title=document.createElement('label');title.textContent=label;title.htmlFor='ui-color-'+key;row.append(title);
       const picker=document.createElement('input');picker.type='color';picker.id='ui-color-'+key;picker.dataset.color=key;picker.setAttribute('aria-label',label);row.append(picker);
       const text=document.createElement('input');text.type='text';text.dataset.color=key;text.maxLength=7;text.setAttribute('aria-label',label+'色值');row.append(text);
       const reset=document.createElement('button');reset.textContent='重置';reset.className='glass-pill-btn';row.append(reset);
-      const update=value=>{if(!valid(value))return;state[key]=value.toLowerCase();state.enabled=true;state.preset='custom';picker.value=text.value=state[key];ps.value='custom';section.querySelector('#ui-colors-enabled').checked=true;queueApply();};
-      picker.addEventListener('input',()=>update(picker.value));text.addEventListener('change',()=>{if(valid(text.value))update(text.value);else text.value=state[key];});reset.onclick=()=>update(base[key]);
+      const update = value => {
+        if (!valid(value)) return;
+        state[key] = value.toLowerCase();
+        if (!independentColors.includes(key)) {
+          state.enabled = true;
+          state.preset = 'custom';
+          ps.value = 'custom';
+          section.querySelector('#ui-colors-enabled').checked = true;
+          for (const field of section.querySelectorAll('[data-color="libraryMenu"]')) field.value = fieldColor('libraryMenu');
+        }
+        picker.value = text.value = fieldColor(key);
+        queueApply();
+      };
+      picker.addEventListener('input', () => update(picker.value));
+      text.addEventListener('change', () => {
+        if (valid(text.value)) update(text.value);
+        else text.value = fieldColor(key);
+      });
+      reset.onclick = () => {
+        if (key === 'libraryMenu') {
+          state.libraryMenu = null;
+          picker.value = text.value = fieldColor(key);
+          queueApply();
+        } else {
+          update(base[key]);
+        }
+      };
       section.querySelector(['sidebar','topbar','playerbar'].includes(key)?'#ui-color-individual':'#ui-color-fields').append(row);
     }
-    ps.onchange=()=>usePreset(ps.value);section.querySelector('#ui-colors-enabled').onchange=e=>{state.enabled=e.target.checked;apply();};section.querySelector('#ui-colors-separate').onchange=e=>{state.separate=e.target.checked;state.enabled=true;apply();refresh();};section.querySelector('#ui-theme-reset').onclick=()=>usePreset('dark');
+    ps.onchange=()=>usePreset(ps.value);section.querySelector('#ui-colors-enabled').onchange=e=>{state.enabled=e.target.checked;apply();refresh();};section.querySelector('#ui-colors-separate').onchange=e=>{state.separate=e.target.checked;state.enabled=true;apply();refresh();};section.querySelector('#ui-theme-reset').onclick=()=>usePreset('dark');
     const status=message=>section.querySelector('#ui-theme-status').textContent=message;
     section.querySelector('#ui-theme-save').onclick=()=>{const name=section.querySelector('#ui-theme-name').value.trim();if(!name){status('先填写配色名称');return;}const {profiles,...colors}=state;const saved={name,colors};const i=state.profiles.findIndex(p=>p.name===name);if(i>=0)state.profiles[i]=saved;else{if(state.profiles.length>=12){status('最多保存 12 套，请先删除一套');return;}state.profiles.push(saved);}apply();refresh();status('已保存：'+name);};
-    section.querySelector('#ui-theme-load').onclick=()=>{const value=section.querySelector('#ui-saved-themes').value;if(value==='')return;const p=state.profiles[Number(value)];if(!p)return;Object.assign(state,p.colors,{enabled:true});apply();refresh();status('已应用：'+p.name);if(state.preset==='cover')followCover();};
+    section.querySelector('#ui-theme-load').onclick=()=>{const value=section.querySelector('#ui-saved-themes').value;if(value==='')return;const p=state.profiles[Number(value)];if(!p)return;Object.assign(state,{libraryMenu:base.libraryMenu,favorite:base.favorite},p.colors,{enabled:true});normalizeColors();apply();refresh();status('已应用：'+p.name);if(state.preset==='cover')followCover();};
     section.querySelector('#ui-theme-delete').onclick=()=>{const value=section.querySelector('#ui-saved-themes').value;if(value==='')return;state.profiles.splice(Number(value),1);apply();refresh();status('已删除已保存配色');};
     document.getElementById('transparency-controls')?.after(section);if(!section.parentNode)panel.prepend(section);
     document.getElementById('current-cover')?.addEventListener('load',followCover);apply();refresh();followCover();
   }
   function restore(){
     try{state={...base,...JSON.parse(localStorage.getItem(KEY)||'{}')};}catch{state={...base};}
-    for(const k of ['background','panel','accent','selection','sidebar','topbar','playerbar'])if(!valid(state[k]))state[k]=base[k];
-    if(!Array.isArray(state.profiles))state.profiles=[];
+    normalizeColors();
     apply();if(section)refresh();followCover();
   }
   window.GlassWaveTheme={init,apply,restore,usePreset,setBackground:hex=>{if(state.enabled&&valid(hex)){state.background=hex;state.preset="custom";apply();refresh();}},getState:()=>JSON.parse(JSON.stringify(state))};

@@ -1,6 +1,7 @@
 (() => {
   'use strict';
   const present = window.GlassWaveLyricPresentation;
+  const RESUME_FOLLOW_DELAY = 5000;
   class LyricsList {
     constructor(player, seek) {
       this.element = document.createElement('section');
@@ -12,19 +13,21 @@
       this.follow = this.element.lastElementChild;
       this.index = -1;
       this.followTarget = null;
+      this.followTimer = null;
+      this.autoScrolling = false;
       this.lastPanEnd = -Infinity;
       this.rows = [];
       this.words = [];
-      this.follow.onclick = () => { this.follow.hidden = true; this.center(true); };
-      const stopFollowing = () => {
-        if (!this.document?.timed || !this.follow.hidden) return;
-        this.follow.hidden = false;
-        this.followTarget = null;
-        this.scroll.scrollTo({ top: this.scroll.scrollTop, behavior: 'instant' });
-      };
+      this.follow.onclick = () => this.resumeFollowing();
+      const stopFollowing = () => this.stopFollowing();
       this.bindPan(stopFollowing);
       this.scroll.addEventListener('wheel', stopFollowing, { passive: true });
       this.scroll.addEventListener('touchstart', stopFollowing, { passive: true });
+      this.scroll.addEventListener('scroll', () => this.onScroll(), { passive: true });
+      this.scroll.addEventListener('scrollend', () => {
+        this.autoScrolling = false;
+        this.onScroll();
+      });
       this.scroll.addEventListener('keydown', event => {
         if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(event.key)) stopFollowing();
       });
@@ -54,32 +57,76 @@
         const dy = event.clientY - pan.y;
         if (!pan.started) {
           if (Math.abs(dy) < 5) return;
-          stopFollowing();
           pan.started = true;
           scroll.setPointerCapture(event.pointerId);
           scroll.classList.add('is-panning');
+          stopFollowing();
         }
         scroll.scrollTop = pan.top - dy;
       });
       const finish = event => {
         if (pan?.pointer !== event.pointerId) return;
-        if (pan.started) this.lastPanEnd = performance.now();
+        if (pan.started) {
+          this.lastPanEnd = performance.now();
+          scroll.classList.remove('is-panning');
+          this.queueFollow();
+        }
         pan = null;
-        scroll.classList.remove('is-panning');
       };
       for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) scroll.addEventListener(type, finish);
       scroll.addEventListener('pointerleave', event => { if (!pan?.started) finish(event); });
     }
 
+    stopFollowing() {
+      if (!this.document?.timed) return;
+      if (this.follow.hidden) {
+        this.follow.hidden = false;
+        this.followTarget = null;
+        this.autoScrolling = false;
+        this.scroll.scrollTo({ top: this.scroll.scrollTop, behavior: 'instant' });
+      }
+      this.queueFollow();
+    }
+
+    onScroll() {
+      // Scroll events also follow layout changes and programmatic scrolling.
+      // Only a user's scroll input can enter manual browsing.
+      if (!this.follow.hidden) this.queueFollow();
+      else if (!this.autoScrolling) this.center();
+    }
+
+    queueFollow() {
+      clearTimeout(this.followTimer);
+      this.followTimer = null;
+      if (!this.follow.hidden && !this.scroll.classList.contains('is-panning')) {
+        this.followTimer = setTimeout(() => this.resumeFollowing(), RESUME_FOLLOW_DELAY);
+      }
+    }
+
+    resumeFollowing() {
+      clearTimeout(this.followTimer);
+      this.followTimer = null;
+      this.follow.hidden = true;
+      this.center(true);
+    }
+
     setDocument(doc, settings, message) {
       if (doc === this.document && this.showTranslation === settings.translation && this.message === message) return;
+      const sameDocument = !!doc && doc === this.document;
+      const preserveBrowsing = sameDocument && !this.follow.hidden;
+      const scrollTop = preserveBrowsing ? this.scroll.scrollTop : 0;
       this.document = doc;
       this.showTranslation = settings.translation;
       this.message = message;
       this.index = -1;
       this.followTarget = null;
+      this.autoScrolling = false;
       this.words = [];
-      this.follow.hidden = true;
+      if (!preserveBrowsing) {
+        clearTimeout(this.followTimer);
+        this.followTimer = null;
+        this.follow.hidden = true;
+      }
       const rows = document.createDocumentFragment();
       this.rows = (doc?.lines || []).map((line, index) => {
         const row = document.createElement('div');
@@ -101,7 +148,7 @@
       });
       this.scroll.replaceChildren(rows);
       if (!this.rows.length) this.scroll.textContent = message;
-      this.scroll.scrollTop = 0;
+      this.scroll.scrollTo({ top: scrollTop, behavior: 'instant' });
     }
 
     canAnimate() {
@@ -109,16 +156,19 @@
     }
 
     center(smooth = false) {
+      if (!this.document?.timed || !this.rows.length || this.element.hidden || !this.follow.hidden) return;
       const row = this.rows[this.index];
-      if (!row || this.element.hidden || !this.follow.hidden) return;
-      const { clientHeight, scrollHeight } = this.scroll;
+      const { clientHeight, scrollHeight, scrollTop } = this.scroll;
       if (!clientHeight) return;
-      const centered = row.offsetTop + row.offsetHeight / 2 - clientHeight / 2;
+      // Keep the first lyric in view while its timestamp is still ahead of playback.
+      const centered = row ? row.offsetTop + row.offsetHeight / 2 - clientHeight / 2 : 0;
       const target = Math.round(Math.max(0, Math.min(scrollHeight - clientHeight, centered)));
-      // Ignore unchanged targets from unrelated UI or layout notifications.
-      if (target === this.followTarget) return;
+      const displaced = Math.abs(scrollTop - target) > 1;
+      // Preserve an existing animation, but restore a displaced viewport once it settles.
+      if (target === this.followTarget && (this.autoScrolling || !displaced)) return;
       this.followTarget = target;
-      this.scroll.scrollTo({ top: target, behavior: smooth && this.canAnimate() ? 'smooth' : 'instant' });
+      this.autoScrolling = displaced && smooth && this.canAnimate();
+      this.scroll.scrollTo({ top: target, behavior: this.autoScrolling ? 'smooth' : 'instant' });
     }
 
     render(index, actual, smooth, karaoke, immediate) {

@@ -425,7 +425,7 @@
                 <button class="glass-icon-btn btn-vis-tune-shortcut" id="btn-vis-tune-shortcut" title="视觉模式微调与专属菜单" style="width: 20px; height: 20px; padding: 2px; border-radius: 5px; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.12); color: var(--text-dim); display: flex; align-items: center; justify-content: center; cursor: pointer;">
                   <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
                 </button>
-                <button class="glass-dot-toggle-btn active" id="btn-toggle-visualizer" title="开启或关闭视觉频谱显示">
+                <button class="glass-dot-toggle-btn active" id="btn-toggle-visualizer" aria-label="视觉模式" aria-pressed="true" title="开启或关闭波形、柱谱等音频特效">
                   <span class="dot-led"></span>
                   <span class="dot-label">开</span>
                 </button>
@@ -579,7 +579,8 @@
             <button class="glass-pill-btn" id="btn-add-folder-manage">+ 添加新目录</button>
           </div>
         </div>
-        <div class="folder-list-container" id="folder-list-container" style="padding: 24px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto;">
+        <p class="music-folder-hint">勾选要显示在「全部歌曲」里的子文件夹。点击目录名称可浏览与播放。</p>
+        <div class="folder-list-container" id="folder-list-container">
           <div class="empty-hint">正在读取监控目录...</div>
         </div>
       </section>
@@ -777,6 +778,16 @@
           <div class="setting-item" style="flex-direction:column;align-items:stretch">
             <div class="stable-slider-row"><div>桌面透光程度<span id="lbl-desktop-reveal">0%</span></div><input id="setting-desktop-reveal" type="range" class="glass-slider" min="0" max="100" step="1" value="0" aria-label="桌面透光程度"></div>
             <p class="setting-desc">只调整底幕透明度，不降低角色图片的不透明度。可搭配黑底或白底抠图使用。</p>
+          </div>
+          <div class="setting-item">
+            <div class="setting-info">
+              <label class="setting-title" for="setting-background-playback-animation">失焦时继续播放动画</label>
+              <div class="setting-desc">窗口可见时，继续同步歌词和已开启的波形等特效。只看歌词时，可以关闭侧栏的「视觉模式」。</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="setting-background-playback-animation" checked>
+              <span class="slider"></span>
+            </label>
           </div>
           <!-- Visualizer Dedicated Menu Entry Card -->
           <div class="setting-item setting-card-nav" id="row-vis-advanced-entry" style="background: linear-gradient(135deg, rgba(56, 189, 248, 0.08), rgba(168, 85, 247, 0.08)); border: 1px solid rgba(138, 196, 255, 0.25); border-radius: 12px; padding: 14px 16px; margin: 4px 0 6px 0; display: flex; align-items: center; justify-content: space-between; gap: 14px;">

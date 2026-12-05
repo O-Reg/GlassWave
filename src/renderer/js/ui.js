@@ -77,6 +77,14 @@ class UIController {
     this.activeFilterTags = new Set();
     this.searchQuery = '';
     this.restoreLibrarySortPreferences();
+    this.folderRules = new Map();
+    try {
+      this.folderRules = window.GlassWaveLibraryBrowser.restoreFolderRules(
+        JSON.parse(localStorage.getItem('glasswave_folder_visibility_v1') || '[]')
+      );
+    } catch {}
+    this.collapsedMusicRoots = new Set();
+    this.expandedMusicFolders = new Set();
 
     // Multi-Selection State
     this.selectedTrackPaths = new Set();
@@ -397,7 +405,7 @@ class UIController {
     if (shortcutEntry) { used.add(shortcutEntry); panel.append(shortcutEntry); }
     addGroup('桌面与背景', ['transparency-controls','btn-choose-custom-bg','pure-color-dense-grid']);
     addGroup('皮肤与界面', ['interface-color-settings','skin-manager-entry','theme-preset-grid','setting-compact-sidebar-nav','btn-toggle-cover']);
-    addGroup('视觉效果', ['btn-open-vis-advanced','setting-glow-enabled','setting-parallax']);
+    addGroup('视觉效果', ['setting-background-playback-animation','btn-open-vis-advanced','setting-glow-enabled','setting-parallax']);
     addGroup('播放与曲库', ['setting-autoplay','setting-launch-shuffle','setting-remember-progress','setting-auto-add-dropped','btn-unhide-all']);
     // Keep any future controls in their own final section rather than losing them.
     const remaining = original.filter(item => !used.has(item));
@@ -575,6 +583,7 @@ class UIController {
   }
 
   switchView(viewName, subView = 'all') {
+    if (viewName !== 'library') document.getElementById('library-display-menu')?.hidePopover?.();
     if (viewName === 'settings') {
       const drawer = document.getElementById('view-settings');
       const isOpen = drawer && drawer.classList.contains('open');
@@ -1218,26 +1227,10 @@ class UIController {
 
     // Visualizer Power Switch beside "视觉模式"
     const btnToggleVis = document.getElementById('btn-toggle-visualizer');
-    const visTabsWrap = document.getElementById('visualizer-tabs');
-    const setVisualizerActiveState = (enabled) => {
-      if (btnToggleVis) {
-        btnToggleVis.classList.toggle('active', !!enabled);
-        const label = btnToggleVis.querySelector('.dot-label');
-        if (label) label.textContent = enabled ? '开' : '关';
-      }
-      if (visTabsWrap) {
-        visTabsWrap.style.opacity = enabled ? '1' : '0.4';
-        visTabsWrap.style.pointerEvents = enabled ? 'auto' : 'none';
-      }
-      if (this.visualizer) {
-        this.visualizer.setEnabled(!!enabled);
-      }
-    };
-
     if (btnToggleVis) {
       btnToggleVis.addEventListener('click', () => {
-        const willEnable = !btnToggleVis.classList.contains('active');
-        setVisualizerActiveState(willEnable);
+        const willEnable = !this.visualizer?.isEnabled;
+        this.setVisualizerEnabled(willEnable);
         if (!willEnable) {
           this.toggleVisualizerDrawer(false);
         }
@@ -1247,11 +1240,24 @@ class UIController {
 
     // Restore saved state
     try {
-      const savedVis = localStorage.getItem('glasswave_visualizer_enabled');
-      if (savedVis !== null) {
-        setVisualizerActiveState(savedVis === 'true');
-      }
+      this.setVisualizerEnabled(localStorage.getItem('glasswave_visualizer_enabled') !== 'false');
     } catch (e) {}
+  }
+
+  setVisualizerEnabled(enabled) {
+    this.visualizer?.setEnabled(enabled);
+    const toggle = document.getElementById('btn-toggle-visualizer');
+    if (toggle) {
+      toggle.classList.toggle('active', enabled);
+      toggle.setAttribute('aria-pressed', String(enabled));
+      const label = toggle.querySelector('.dot-label');
+      if (label) label.textContent = enabled ? '开' : '关';
+    }
+    const tabs = document.getElementById('visualizer-tabs');
+    if (tabs) {
+      tabs.style.opacity = enabled ? '1' : '0.4';
+      tabs.inert = !enabled;
+    }
   }
 
   // =========================================================================
@@ -1432,6 +1438,7 @@ class UIController {
         tracks = tracks.filter(t => paths.has(t.path));
       } else scope = { type: 'library' };
     }
+    if (scope.type === 'library') tracks = this.getAllSongsTracks(tracks);
     const current = engine.currentTrack;
     const index = tracks.findIndex(t => t.path === current?.path);
     // Never restart, seek, or replace the media source to change playback scope.
@@ -1754,7 +1761,10 @@ class UIController {
 
       // Scan dropped items recursively with duplicate detection
       const scanResult = await window.glasswaveAPI.scanDroppedItems(filePaths);
+      const importWarning = scanResult?.errors?.length
+        ? '；' + scanResult.errors.length + ' 个文件导入失败：' + scanResult.errors[0].message : '';
       if (!scanResult || !scanResult.tracks || scanResult.tracks.length === 0) {
+        if (importWarning) this.showToast(importWarning.slice(1));
         return;
       }
 
@@ -1793,9 +1803,9 @@ class UIController {
         this.switchView('player');
 
         if (autoAdd) {
-          this.showToast(`已自动入库并立即播放：${firstTrack.title || firstTrack.fileName || '音乐'}`);
+          this.showToast(`已自动入库并立即播放：${firstTrack.title || firstTrack.fileName || '音乐'}${importWarning}`);
         } else {
-          this.showToast(`已开始播放：${firstTrack.title || firstTrack.fileName || '音乐'}（即时临时播放）`);
+          this.showToast(`已开始播放：${firstTrack.title || firstTrack.fileName || '音乐'}（即时临时播放）${importWarning}`);
         }
       }
 
@@ -3268,22 +3278,100 @@ class UIController {
   // 10. Filter & Sort Execution Logic
   // =========================================================================
   bindLibraryDisplayModes() {
-    const api=window.GlassWaveLibraryBrowser,view=document.getElementById('view-library');
-    if(!api||!view)return;
-    try{this.libraryDisplayMode=localStorage.getItem('glasswave_library_view_v1')||'list';}catch{this.libraryDisplayMode='list';}
-    if(!Object.hasOwn(api.MODES,this.libraryDisplayMode))this.libraryDisplayMode='list';
-    const label=document.createElement('label');label.id='library-display-label';label.textContent='显示';
-    const select=document.createElement('select');select.id='library-display-mode';select.className='glass-select';select.setAttribute('aria-label','曲库显示方式');
-    for(const [id,name] of Object.entries(api.MODES))select.add(new Option(name,id));
-    select.value=this.libraryDisplayMode;label.appendChild(select);view.querySelector('.stage-actions')?.prepend(label);
-    const scroll=document.getElementById('track-list-scroll-view');
-    const apply=()=>{scroll.dataset.displayMode=this.libraryDisplayMode;scroll.classList.toggle('library-cover-grid',['small','large','full'].includes(this.libraryDisplayMode));};apply();
-    select.onchange=()=>{
-      const old=this.getLibraryLayout(),anchor=Math.floor(scroll.scrollTop/old.stride)*old.columns;
-      this.resetScrollLerp?.();this.libraryDisplayMode=select.value;apply();
-      try{localStorage.setItem('glasswave_library_view_v1',this.libraryDisplayMode);}catch{}
-      this.renderTrackList();scroll.scrollTop=api.offset(anchor,this.getLibraryLayout());this.resetScrollLerp?.();this.updateVirtualScroll(true);this.updateOverlayScrollbar();
+    const api = window.GlassWaveLibraryBrowser;
+    const actions = document.querySelector('#view-library .stage-actions');
+    const scroll = document.getElementById('track-list-scroll-view');
+    if (!api || !actions || !scroll) return;
+
+    try { this.libraryDisplayMode = localStorage.getItem('glasswave_library_view_v1'); } catch {}
+    if (!Object.hasOwn(api.MODES, this.libraryDisplayMode)) this.libraryDisplayMode = 'list';
+
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.id = 'library-display-mode';
+    trigger.className = 'glass-pill-btn library-display-trigger';
+    trigger.setAttribute('popovertarget', 'library-display-menu');
+    trigger.innerHTML = '<span class="library-display-prefix">显示</span><span class="library-display-value"></span><span class="library-display-caret" aria-hidden="true"></span>';
+
+    const menu = document.createElement('div');
+    menu.id = 'library-display-menu';
+    menu.className = 'library-display-menu';
+    menu.setAttribute('popover', 'auto');
+    menu.setAttribute('role', 'group');
+    menu.setAttribute('aria-labelledby', 'library-display-heading');
+    menu.innerHTML = '<h3 id="library-display-heading">曲库显示方式</h3><div class="library-view-options"></div>';
+    const cards = menu.querySelector('.library-view-options');
+    const descriptions = {
+      list: ['紧凑歌曲行', 3],
+      largeList: ['每行一张大封面', 2],
+      small: ['一屏浏览更多封面', 8],
+      large: ['放大封面，标题在下方', 6],
+      full: ['封面铺满，标题叠在图上', 3],
     };
+    const buttons = new Map();
+    for (const [mode, name] of Object.entries(api.MODES)) {
+      const [description, count] = descriptions[mode];
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'library-view-option';
+      button.dataset.mode = mode;
+      button.innerHTML = '<span class="library-view-sample" aria-hidden="true"></span><strong></strong><small></small>';
+      button.querySelector('strong').textContent = name;
+      button.querySelector('small').textContent = description;
+      const sample = button.querySelector('.library-view-sample');
+      for (let index = 0; index < count; index++) sample.append(document.createElement('span'));
+      button.onclick = () => {
+        menu.hidePopover();
+        trigger.focus();
+        if (mode === this.libraryDisplayMode) return;
+        const old = this.getLibraryLayout();
+        const anchor = Math.floor(scroll.scrollTop / old.stride) * old.columns;
+        this.resetScrollLerp?.();
+        this.libraryDisplayMode = mode;
+        applyMode();
+        try { localStorage.setItem('glasswave_library_view_v1', mode); } catch {}
+        this.renderTrackList();
+        scroll.scrollTop = api.offset(anchor, this.getLibraryLayout());
+        this.resetScrollLerp?.();
+        this.updateVirtualScroll(true);
+        this.updateOverlayScrollbar();
+      };
+      cards.append(button);
+      buttons.set(mode, button);
+    }
+
+    const applyMode = () => {
+      const mode = this.libraryDisplayMode;
+      scroll.dataset.displayMode = mode;
+      scroll.classList.toggle('library-cover-grid', api.layout(mode, 1, 0).grid);
+      trigger.querySelector('.library-display-value').textContent = api.MODES[mode];
+      for (const [id, button] of buttons) button.setAttribute('aria-pressed', String(id === mode));
+    };
+    const positionMenu = () => {
+      const anchor = trigger.getBoundingClientRect();
+      const width = Math.min(452, window.innerWidth - 24);
+      const below = window.innerHeight - anchor.bottom - 20;
+      const above = anchor.top - 20;
+      const openAbove = below < 400 && above > below;
+      menu.style.width = width + 'px';
+      menu.style.left = Math.max(12, Math.min(anchor.left, window.innerWidth - width - 12)) + 'px';
+      menu.style.top = openAbove ? 'auto' : (anchor.bottom + 8) + 'px';
+      menu.style.bottom = openAbove ? (window.innerHeight - anchor.top + 8) + 'px' : 'auto';
+      menu.style.maxHeight = Math.max(0, openAbove ? above : below) + 'px';
+    };
+    menu.addEventListener('beforetoggle', event => {
+      if (event.newState === 'open') {
+        positionMenu();
+        buttons.get(this.libraryDisplayMode).setAttribute('autofocus', '');
+      } else {
+        buttons.get(this.libraryDisplayMode).removeAttribute('autofocus');
+      }
+    });
+    window.addEventListener('resize', () => {
+      if (menu.matches(':popover-open')) positionMenu();
+    });
+    actions.prepend(trigger, menu);
+    applyMode();
   }
 
   getLibraryLayout() {
@@ -3300,9 +3388,18 @@ class UIController {
     this.switchView('library','folder:'+encodeURIComponent(api.normalize(folder)));
   }
 
-  getLibraryFolder() {
-    if(!this.currentSubView?.startsWith('folder:'))return null;
-    try{return decodeURIComponent(this.currentSubView.slice(7));}catch{return null;}
+  getLibraryFolder(view = this.currentSubView) {
+    if(!view?.startsWith('folder:'))return null;
+    try{return decodeURIComponent(view.slice(7));}catch{return null;}
+  }
+
+  getAllSongsTracks(tracks = this.allTracks) {
+    return window.GlassWaveLibraryBrowser?.allSongs(tracks,this.folderRules) ?? tracks;
+  }
+
+  updateAllSongsCount() {
+    const badge = document.getElementById('library-count');
+    if (badge) badge.textContent = this.getAllSongsTracks().length;
   }
 
   renderLibraryFolderBrowser() {
@@ -3311,20 +3408,59 @@ class UIController {
     if(!host){host=document.createElement('div');host.id='library-folder-browser';host.className='library-folder-browser';view.querySelector('.tag-filter-bar')?.before(host);}
     const folder=this.getLibraryFolder();host.hidden=!folder;if(!folder)return;
     const root=this.libraryFolderRoot&& (api.key(folder)===api.key(this.libraryFolderRoot)||api.inside(folder,this.libraryFolderRoot))?this.libraryFolderRoot:folder;
+    const previousScroll = host.dataset.folder === folder
+      ? host.querySelector('.library-subfolders')?.scrollLeft || 0
+      : 0;
+    host.dataset.folder = folder;
     host.replaceChildren();
     const path=document.createElement('div');path.className='library-folder-path';
     const back=document.createElement('button');back.className='glass-pill-btn';back.textContent='← 上一级';back.onclick=()=>api.key(folder)===api.key(root)?this.switchView('folders'):this.openLibraryFolder(api.parent(folder),root);path.append(back);
     const home=document.createElement('button');home.className='glass-pill-btn';home.textContent='全部目录';home.onclick=()=>this.switchView('folders');path.append(home);
     const text=document.createElement('span');text.textContent=folder;text.title=folder;path.append(text);
     const label=document.createElement('label'),include=document.createElement('input');include.type='checkbox';include.checked=!!this.libraryIncludeSubfolders;
-    include.onchange=()=>{this.libraryIncludeSubfolders=include.checked;this.applyFilterAndSort();};label.append(include,document.createTextNode('含子目录'));path.append(label);host.append(path);
-    const children=document.createElement('div');children.className='library-subfolders';children.setAttribute('aria-label','子文件夹');
-    for(const child of api.folders(this.allTracks,folder)){
-      const button=document.createElement('button');button.className='glass-pill-btn library-subfolder';button.title=child.path;
-      const name=document.createElement('span');name.textContent='▱ '+child.name;const count=document.createElement('small');count.textContent=child.count+' 首歌曲';button.append(name,count);
-      button.onclick=()=>this.openLibraryFolder(child.path,root);children.append(button);
+    label.className = 'library-include-subfolders';
+    include.className = 'music-folder-checkbox';
+    include.onchange=()=>{this.libraryIncludeSubfolders=include.checked;this.applyFilterAndSort();};label.append(include,document.createTextNode('含子目录'));path.append(label);
+    const play=document.createElement('button');play.className='glass-pill-btn';play.id='btn-play-library-folder';play.textContent='播放文件夹';
+    play.onclick=()=>this.playLibraryTrackAt(0);path.append(play);host.append(path);
+    const folders = api.folders(this.allTracks, folder);
+    if (!folders.length) return;
+    const children = document.createElement('div');
+    children.className = 'library-subfolders';
+    children.tabIndex = 0;
+    children.setAttribute('role', 'region');
+    children.setAttribute('aria-label', '一级子文件夹');
+    for (const child of folders) {
+      const card = document.createElement('div');
+      card.className = 'library-subfolder';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.className = 'music-folder-checkbox';
+      this.bindMusicFolderCheckbox(box, child.path);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'folder-open-button library-subfolder-open';
+      button.title = child.path;
+      const name = document.createElement('span');
+      name.textContent = child.name;
+      const count = document.createElement('small');
+      count.textContent = child.count + ' 首歌曲';
+      button.append(name, count);
+      button.onclick = () => this.openLibraryFolder(child.path, root);
+      card.append(box, button);
+      children.append(card);
     }
+    children.addEventListener('wheel', event => {
+      if (event.ctrlKey || children.scrollWidth <= children.clientWidth) return;
+      const delta = event.deltaX || event.deltaY;
+      if (!delta) return;
+      const step = event.deltaMode === 1 ? 18 : event.deltaMode === 2 ? children.clientWidth : 1;
+      children.scrollLeft += delta * step;
+      event.preventDefault();
+    }, { passive: false });
     host.append(children);
+    children.scrollLeft = previousScroll;
+    this.refreshMusicFolderCheckboxes();
   }
 
   applyFilterAndSort(options = {}) {
@@ -3342,7 +3478,9 @@ class UIController {
     }
 
     // 1. Subview Filter
-    if (this.currentSubView === 'favorites') {
+    if (this.currentSubView === 'all') {
+      result = this.getAllSongsTracks(result);
+    } else if (this.currentSubView === 'favorites') {
       result = result.filter(t => t.isFavorite);
     } else if (this.currentSubView === 'recent') {
       if (this.playbackHistory && this.playbackHistory.length > 0) {
@@ -3406,6 +3544,8 @@ class UIController {
 
     const subBadge = document.getElementById('library-sub-count');
     if (subBadge) subBadge.textContent = `${this.filteredTracks.length} 首`;
+    const playFolder = document.getElementById('btn-play-library-folder');
+    if (playFolder) playFolder.disabled = !this.filteredTracks.length;
 
     const scrollView = document.getElementById('track-list-scroll-view');
     if (scrollView && !options.preserveScroll) scrollView.scrollTop = 0;
@@ -3553,6 +3693,25 @@ class UIController {
   }
 
 
+  playLibraryTrackAt(index) {
+    const track = this.filteredTracks[index];
+    if (!track) return;
+    const view = this.searchQuery ? (this._prevSubViewBeforeSearch || this.currentSubView) : this.currentSubView;
+    const folder = this.getLibraryFolder(view);
+    const scope = folder
+      ? { type:'folder', folderPath:folder, includeSubfolders:!!this.libraryIncludeSubfolders }
+      : view?.startsWith('category:')
+        ? { type:'category', categoryId:view.slice('category:'.length) }
+        : { type:'library' };
+    this.audioEngine.setQueue(this.filteredTracks,index,scope);
+    this._searchPlaybackSession = this.searchQuery ? {
+      queue:this.audioEngine.playbackQueue,
+      paths:this.filteredTracks.map(item=>item.path),
+      scope
+    } : null;
+    this.audioEngine.loadTrack(track,true);
+  }
+
   bindTrackListEvents() {
     const container = document.getElementById('track-list-container');
     if (!container || container._hasBoundTrackEvents) return;
@@ -3620,19 +3779,7 @@ class UIController {
       if (e.target.closest('.track-row-fav')) return;
       const row = e.target.closest('.track-row');
       const idx = row ? Number(row.dataset.index) : -1;
-      const track = this.filteredTracks[idx];
-      if (!track) return;
-      const sourceView = this.searchQuery ? (this._prevSubViewBeforeSearch || this.currentSubView) : this.currentSubView;
-      const scope = sourceView?.startsWith('category:')
-        ? { type: 'category', categoryId: sourceView.slice('category:'.length) } : sourceView?.startsWith('folder:')
-        ? {type:'folder',folderPath:this.getLibraryFolder(),includeSubfolders:!!this.libraryIncludeSubfolders} : { type: 'library' };
-      this.audioEngine.setQueue(this.filteredTracks, idx, scope);
-      this._searchPlaybackSession = this.searchQuery ? {
-        queue: this.audioEngine.playbackQueue,
-        paths: this.filteredTracks.map(t => t.path),
-        scope
-      } : null;
-      this.audioEngine.loadTrack(track, true);
+      this.playLibraryTrackAt(idx);
     });
 
     // Unified contextmenu delegation
@@ -3776,8 +3923,7 @@ class UIController {
 
     let scrollEndTimer = null;
 
-    // 1. High-Performance Native GPU Hardware Scroll Listener
-    scrollView.addEventListener('scroll', () => {
+    this.markLibraryScrolling = () => {
       if (!this.isLibraryScrolling) {
         this.isLibraryScrolling = true;
         scrollView.classList.add('is-scrolling');
@@ -3785,13 +3931,18 @@ class UIController {
 
       if (scrollEndTimer) clearTimeout(scrollEndTimer);
       scrollEndTimer = setTimeout(() => {
+        if (this.isDraggingScrollbar) return;
         this.isLibraryScrolling = false;
         scrollView.classList.remove('is-scrolling');
-        this.scheduleProgressiveCoverLoad();
+        this.updateVirtualScroll(true);
       }, 120);
+    };
 
+    // Native scroll events share the same idle timer as the wheel and thumb.
+    scrollView.addEventListener('scroll', () => {
+      this.markLibraryScrolling();
       // Immediately synchronize virtual scroll rows and custom overlay scrollbar via rAF
-      if (!this._libScrollRaf) {
+      if (!this._libScrollRaf && scrollView.scrollTop !== this._paintedLibraryScrollTop) {
         this._libScrollRaf = requestAnimationFrame(() => {
           this.updateVirtualScroll();
           this.updateOverlayScrollbar();
@@ -3831,7 +3982,6 @@ class UIController {
       if (absDiff < 0.5) {
         currentScrollTop = targetScrollTop;
         scrollView.scrollTop = currentScrollTop;
-      this.updateVirtualScroll();
         isLerping = false;
         if (isFastScrolling) {
           isFastScrolling = false;
@@ -3847,13 +3997,13 @@ class UIController {
 
       currentScrollTop += diff * 0.28;
       scrollView.scrollTop = currentScrollTop;
-      this.updateVirtualScroll();
 
       if (absDiff > 120) {
         if (!isFastScrolling) {
           isFastScrolling = true;
           scrollView.classList.add('is-fast-scrolling');
         }
+        this.updateVirtualScroll();
       } else {
         if (isFastScrolling) {
           isFastScrolling = false;
@@ -3874,6 +4024,7 @@ class UIController {
       e.preventDefault();
       const maxScroll = Math.max(0, scrollView.scrollHeight - scrollView.clientHeight);
       if (maxScroll <= 0) return;
+      this.markLibraryScrolling?.();
 
       if (!isLerping) {
         currentScrollTop = scrollView.scrollTop;
@@ -3900,8 +4051,6 @@ class UIController {
       if (!isDraggingThumb && absDiff < 0.5) {
         currentScrollTop = targetScrollTop;
         scrollView.scrollTop = currentScrollTop;
-      this.updateVirtualScroll();
-        this.updateOverlayScrollbar();
         if (isFastScrolling) {
           isFastScrolling = false;
           scrollView.classList.remove('is-fast-scrolling');
@@ -3910,6 +4059,7 @@ class UIController {
         } else {
           this.updateVirtualScroll();
         }
+        this.updateOverlayScrollbar();
         dragRafId = null;
         return;
       }
@@ -3917,16 +4067,6 @@ class UIController {
       // Smooth physical damping
       currentScrollTop += diff * 0.32;
       scrollView.scrollTop = currentScrollTop;
-      this.updateVirtualScroll();
-
-      // Update thumb position based on damped currentScrollTop
-      const maxScroll = Math.max(0, scrollView.scrollHeight - scrollView.clientHeight);
-      const trackHeight = track.clientHeight || (scrollView.clientHeight - 20);
-      const thumbHeight = thumb.offsetHeight || 40;
-      const maxThumbTop = trackHeight - thumbHeight;
-      const scrollRatio = maxScroll > 0 ? (currentScrollTop / maxScroll) : 0;
-      const thumbTop = Math.max(0, Math.min(maxThumbTop, scrollRatio * maxThumbTop));
-      thumb.style.transform = `translate3d(0, ${thumbTop}px, 0)`;
 
       // Fast-scrubbing velocity detection: decouple DOM row rendering while scrubbing rapidly
       if (absDiff > 25) {
@@ -3934,6 +4074,7 @@ class UIController {
           isFastScrolling = true;
           scrollView.classList.add('is-fast-scrolling');
         }
+        this.updateVirtualScroll();
       } else {
         if (isFastScrolling) {
           isFastScrolling = false;
@@ -3945,6 +4086,7 @@ class UIController {
         }
       }
 
+      this.updateOverlayScrollbar();
       dragRafId = requestAnimationFrame(runDampedDrag);
     };
 
@@ -3953,8 +4095,7 @@ class UIController {
       e.stopPropagation();
       isDraggingThumb = true;
       this.isDraggingScrollbar = true;
-      this.isLibraryScrolling = true;
-      scrollView.classList.add('is-scrolling');
+      this.markLibraryScrolling?.();
       thumb.classList.add('is-dragging');
       try { thumb.setPointerCapture(e.pointerId); } catch (err) {}
       startY = e.clientY;
@@ -4008,11 +4149,7 @@ class UIController {
         this.updateOverlayScrollbar();
       }
 
-      setTimeout(() => {
-        this.isLibraryScrolling = false;
-        scrollView.classList.remove('is-scrolling');
-        this.scheduleProgressiveCoverLoad();
-      }, 120);
+      this.markLibraryScrolling?.();
     };
     window.addEventListener('pointerup', stopThumbDrag);
     window.addEventListener('pointercancel', stopThumbDrag);
@@ -4060,6 +4197,7 @@ class UIController {
 
     const scrollHeight = scrollView.scrollHeight;
     const clientHeight = scrollView.clientHeight;
+    this._paintedLibraryScrollTop = scrollView.scrollTop;
 
     if (scrollHeight <= clientHeight || clientHeight === 0) {
       track.style.display = 'none';
@@ -4075,7 +4213,7 @@ class UIController {
 
     const maxScroll = scrollHeight - clientHeight;
     const maxThumbTop = trackHeight - thumbHeight;
-    const scrollRatio = maxScroll > 0 ? (scrollView.scrollTop / maxScroll) : 0;
+    const scrollRatio = maxScroll > 0 ? (this._paintedLibraryScrollTop / maxScroll) : 0;
     const thumbTop = Math.max(0, Math.min(maxThumbTop, scrollRatio * maxThumbTop));
     thumb.style.transform = `translate3d(0, ${thumbTop}px, 0)`;
   }
@@ -4085,8 +4223,7 @@ class UIController {
     const removed=(this.allTracks||[]).filter(t=>!retained.has(t.path)).map(t=>t.path);
     if(removed.length) this.removeTracksFromPlayback(removed);
     this.allTracks = tracks || [];
-    const badge = document.getElementById('library-count');
-    if (badge) badge.textContent = this.allTracks.length;
+    this.updateAllSongsCount();
 
     const favCount = this.allTracks.filter(t => t.isFavorite).length;
     const favBadge = document.getElementById('fav-count');
@@ -4096,6 +4233,7 @@ class UIController {
     this.renderSearchMoreTags();
     this.renderLibraryFolderBrowser();
     this.applyFilterAndSort({ preserveScroll: true });
+    if (this.currentView === 'folders') this.renderFoldersList();
   }
 
   renderTrackList() {
@@ -4190,8 +4328,15 @@ class UIController {
     for(let idx=startIndex;idx<endIndex;idx++){
       const track=this.filteredTracks[idx];if(!track)continue;
       const row=retained.get(track.path)||free.shift();
-      const isCur=curTrack&&(curTrack.id===track.id||curTrack.path===track.path);
-      this.updatePoolRow(row,track,idx,isCur,this.selectedTrackPaths.has(track.path));
+      const isCur=!!curTrack&&(curTrack.id===track.id||curTrack.path===track.path);
+      const isSelected=this.selectedTrackPaths.has(track.path);
+      if(force || row.style.display==='none' || row._renderedTrack!==track || Number(row.dataset.index)!==idx ||
+          row._rowPlaying!==isCur || row._rowSelected!==isSelected){
+        this.updatePoolRow(row,track,idx,isCur,isSelected);
+        row._renderedTrack=track;
+        row._rowPlaying=isCur;
+        row._rowSelected=isSelected;
+      }
       activeRows.push(row);
     }
     for(const row of free)row.style.display='none';
@@ -4209,7 +4354,7 @@ class UIController {
 
   // Progressive background cover loader: runs during scroll-idle
   scheduleProgressiveCoverLoad() {
-    if(this.isLibraryScrolling||this.coverLoadQueueTimer||this.visibleStartIndex<0)return;
+    if(this.currentView!=='library'||this.isLibraryScrolling||this.coverLoadQueueTimer||this.visibleStartIndex<0)return;
     const api=window.glasswaveAPI,load=api?.getLibraryCoverData||api?.getCoverData;if(!load)return;
     this.libraryCoverCache ||= new Map();
     if(this.pendingCoverRequests.size>=3)return;
@@ -4217,14 +4362,18 @@ class UIController {
     // Prioritize viewport over the overscan buffer.
     const metrics=this._libraryMetrics||this.getLibraryLayout(),top=document.getElementById('track-list-scroll-view')?.scrollTop||0;
     const center=Math.floor(top/metrics.stride)*metrics.columns;tracks.sort((a,b)=>Math.abs(a.index-center)-Math.abs(b.index-center));
+    const renderedCovers=new Set(this.rowPool
+      .filter(row=>row.style.display!=='none'&&row._currentCoverSrc&&row._currentCoverSrc!=='default')
+      .map(row=>row.dataset.trackPath));
     for(const {track} of tracks){
       if(this.pendingCoverRequests.size>=3)break;
+      if(!track.coverPath&&!track.hasCover)continue;
       const target=track.coverPath||track.path;
-      if(!target||this.libraryCoverCache.has(target)||this.pendingCoverRequests.has(target))continue;
+      if(!target||renderedCovers.has(track.path)||this.libraryCoverCache.has(target)||this.pendingCoverRequests.has(target))continue;
       this.pendingCoverRequests.add(target);
       Promise.resolve().then(()=>load(target)).then(data=>{
-        this.libraryCoverCache.set(target,data||'none');
-        while(this.libraryCoverCache.size>Math.max(192,Math.min(512,this.visibleEndIndex-this.visibleStartIndex+32)))this.libraryCoverCache.delete(this.libraryCoverCache.keys().next().value);
+        this.rememberCover(this.libraryCoverCache,target,data||'none',24*1024*1024,
+          Math.max(192,Math.min(512,this.visibleEndIndex-this.visibleStartIndex+32)));
         // A recycled cell must never receive the previous song's cover.
         if(!this.isLibraryScrolling)for(const row of this.rowPool){
           if(row.style.display==='none')continue;
@@ -4232,7 +4381,7 @@ class UIController {
           if(current?.path===row.dataset.trackPath&&(current.coverPath||current.path)===target)
             this.updatePoolRow(row,current,idx,row.classList.contains('playing'),this.selectedTrackPaths.has(current.path));
         }
-      }).catch(()=>this.libraryCoverCache.set(target,'none')).finally(()=>{
+      }).catch(()=>this.rememberCover(this.libraryCoverCache,target,'none',24*1024*1024,512)).finally(()=>{
         this.pendingCoverRequests.delete(target);
         if(!this.coverLoadQueueTimer)this.coverLoadQueueTimer=setTimeout(()=>{this.coverLoadQueueTimer=null;this.scheduleProgressiveCoverLoad();},35);
       });
@@ -4243,31 +4392,16 @@ class UIController {
     this.scheduleProgressiveCoverLoad();
   }
 
-  evictCoverCache() {
-    const MAX_CACHE_SIZE = 600;
-    if (this.coverCache.size <= MAX_CACHE_SIZE) return;
-
-    const minIdx = Math.max(0, this.visibleStartIndex - 40);
-    const maxIdx = Math.min(this.filteredTracks.length, this.visibleEndIndex + 40);
-    const activePaths = new Set();
-
-    for (let i = minIdx; i < maxIdx; i++) {
-      const t = this.filteredTracks[i];
-      if (t) {
-        if (t.coverPath) activePaths.add(t.coverPath);
-        if (t.hasCover && t.path) activePaths.add(t.path);
-      }
-    }
-
-    if (this.audioEngine.currentTrack) {
-      if (this.audioEngine.currentTrack.coverPath) activePaths.add(this.audioEngine.currentTrack.coverPath);
-      if (this.audioEngine.currentTrack.path) activePaths.add(this.audioEngine.currentTrack.path);
-    }
-
-    for (const key of this.coverCache.keys()) {
-      if (!activePaths.has(key)) {
-        this.coverCache.delete(key);
-      }
+  rememberCover(cache,key,value,maxSize,maxEntries) {
+    if(value.length>maxSize)return;
+    cache.delete(key);
+    cache.set(key,value);
+    let size=0;
+    for(const cover of cache.values())size+=cover.length;
+    while(size>maxSize||cache.size>maxEntries){
+      const [oldKey,cover]=cache.entries().next().value;
+      cache.delete(oldKey);
+      size-=cover.length;
     }
   }
 
@@ -4309,7 +4443,13 @@ class UIController {
 
     if (ctxPlay) {
       ctxPlay.onclick = () => {
-        if (this.selectedTrackForMenu) this.audioEngine.playNow(this.selectedTrackForMenu);
+        const track = this.selectedTrackForMenu;
+        if (track) {
+          const index = this.currentView === 'library' && this.getLibraryFolder()
+            ? this.filteredTracks.findIndex(item=>item.path===track.path) : -1;
+          if (index >= 0) this.playLibraryTrackAt(index);
+          else this.audioEngine.playNow(track);
+        }
         menu.style.display = 'none';
       };
     }
@@ -5445,11 +5585,10 @@ class UIController {
         window.glasswaveAPI.getCoverData(target).then(dataUrl => {
           if (this.audioEngine.currentTrack && this.audioEngine.currentTrack.id === track.id) {
             if (dataUrl) {
-              this.coverCache.set(target, dataUrl);
-              if (track.path) this.coverCache.set(track.path, dataUrl);
+              this.rememberCover(this.coverCache,target,dataUrl,24*1024*1024,150);
               setCoverImage(dataUrl);
             } else {
-              this.coverCache.set(target, 'none');
+              this.rememberCover(this.coverCache,target,'none',24*1024*1024,150);
               setCoverImage(null);
             }
           }
@@ -6096,7 +6235,8 @@ class UIController {
       '.glass-sidebar', '.glass-player-bar', '.zen-floating-toggle', '.glass-queue-drawer', '.glass-eq-modal',
       '.glass-settings-drawer', '#view-settings', '#view-visualizer-drawer', '.category-icon-picker',
       '#category-context-menu', '#glass-context-menu', '.glass-confirm-dialog', '.glass-modal',
-      '.track-row', '.track-table', '.folder-card', '.folder-item', '.track-meta',
+      '.track-row', '.track-table', '.folder-card', '.folder-item', '.track-meta', '.library-folder-browser',
+      '.library-display-menu',
       '.alphabet-index-bar', '.custom-overlay-scrollbar-track', '.sort-dropdown-menu', '.sort-menu-item',
       '.batch-action-bar',
       '.tag-pill', '.tag-chip', '.pop-tag-chip', '.category-item', '.category-group-heading',
@@ -6649,6 +6789,12 @@ class UIController {
 
   bindSettings() {
     const api = window.glasswaveAPI;
+    const animation = document.getElementById('setting-background-playback-animation');
+    const frameClock = window.glasswaveFrameClock;
+    if (animation && frameClock) {
+      animation.checked = frameClock.backgroundPlaybackAnimation;
+      animation.onchange = () => frameClock.setBackgroundPlaybackAnimation(animation.checked);
+    }
     const settingAutoplay = document.getElementById('setting-autoplay');
     const settingLaunchShuffle = document.getElementById('setting-launch-shuffle');
     const settingRememberProgress = document.getElementById('setting-remember-progress');
@@ -6936,67 +7082,151 @@ class UIController {
     }
   }
 
+  refreshMusicFolderCheckboxes() {
+    const browser = window.GlassWaveLibraryBrowser;
+    for (const box of document.querySelectorAll('.music-folder-checkbox[data-folder-visibility]')) {
+      const folder = box.dataset.folderVisibility;
+      box.checked = browser.folderIncluded(this.folderRules,folder);
+      box.indeterminate = [...this.folderRules].some(([child,included]) =>
+        included !== box.checked && browser.inside(child,folder));
+    }
+  }
+
+  bindMusicFolderCheckbox(box, folderPath) {
+    const browser = window.GlassWaveLibraryBrowser;
+    box.dataset.folderVisibility = folderPath;
+    box.setAttribute('aria-label', `在全部歌曲中显示 ${folderPath}`);
+    box.title = '显示在「全部歌曲」';
+    box.onchange = () => {
+      browser.updateFolderRule(this.folderRules, folderPath, box.checked);
+      try { localStorage.setItem('glasswave_folder_visibility_v1', JSON.stringify([...this.folderRules])); } catch {}
+      this.refreshMusicFolderCheckboxes();
+      this.updateAllSongsCount();
+    };
+  }
+
+  createMusicFolderBranch(folder, root) {
+    const browser = window.GlassWaveLibraryBrowser;
+    const key = browser.key(folder.path);
+    const branch = document.createElement('div');
+    branch.className = 'music-folder-branch';
+    branch.innerHTML = `
+      <div class="music-folder-row">
+        <button type="button" class="music-folder-expand">›</button>
+        <input type="checkbox" class="music-folder-checkbox">
+        <button type="button" class="folder-open-button music-folder-name"></button>
+        <span class="music-folder-count"></span>
+      </div>
+      <div class="music-folder-children" hidden></div>`;
+    const expand = branch.querySelector('.music-folder-expand');
+    const children = branch.querySelector('.music-folder-children');
+    const box = branch.querySelector('.music-folder-checkbox');
+    const name = branch.querySelector('.music-folder-name');
+    branch.querySelector('.music-folder-count').textContent = `${folder.count} 首`;
+    name.textContent = folder.name;
+    name.title = folder.path;
+    name.onclick = () => this.openLibraryFolder(folder.path,root);
+    this.bindMusicFolderCheckbox(box, folder.path);
+    const syncChildren = () => {
+      const open = this.expandedMusicFolders.has(key);
+      children.hidden = !open;
+      expand.setAttribute('aria-expanded',String(open));
+      expand.setAttribute('aria-label',`${open?'折叠':'展开'} ${folder.name}`);
+      if (open && !children.firstElementChild) {
+        children.append(...browser.orderedChildren(folder).map(child=>this.createMusicFolderBranch(child,root)));
+      }
+    };
+    expand.disabled = !folder.children.size;
+    if (folder.children.size) {
+      expand.onclick = () => {
+        if (this.expandedMusicFolders.has(key)) this.expandedMusicFolders.delete(key);
+        else this.expandedMusicFolders.add(key);
+        syncChildren();
+        this.refreshMusicFolderCheckboxes();
+      };
+      syncChildren();
+    }
+    return branch;
+  }
+
   async renderFoldersList() {
     const container = document.getElementById('folder-list-container');
-    if (!container || !window.glasswaveAPI) return;
-
-    container.innerHTML = '<div class="empty-hint">正在读取监控目录...</div>';
-    const folders = await window.glasswaveAPI.getFolders();
-    const tracks = this.allTracks;
-
-    const btnAddManage = document.getElementById('btn-add-folder-manage');
-    if(btnAddManage)btnAddManage.onclick=async()=>{
-      const res=await window.glasswaveAPI.addMusicFolder();
-      if(res){this.setTracks(res.tracks);await this.renderFoldersList();}
+    const api = window.glasswaveAPI;
+    const browser = window.GlassWaveLibraryBrowser;
+    if (!container || !api || !browser) return;
+    const request = (this.folderListRequest || 0) + 1;
+    this.folderListRequest = request;
+    const add = document.getElementById('btn-add-folder-manage');
+    if (add) add.onclick = async () => {
+      const result = await api.addMusicFolder();
+      if (result) this.setTracks(result.tracks);
     };
-    if (!folders || folders.length === 0) {
-      container.innerHTML = '<div class="empty-hint">暂无监控目录，请点击上方“+ 添加新目录”按钮选择音乐文件夹。</div>';
+    let folders;
+    try { folders = await api.getFolders(); }
+    catch {
+      if (request === this.folderListRequest) container.innerHTML = '<div class="empty-hint">暂时无法读取监控目录。</div>';
       return;
     }
-
-    container.innerHTML = '';
-    folders.forEach(folder => {
-      const prefix=folder.replace(/[\\/]+$/,'').toLowerCase()+'\\';
-      const count=tracks.filter(t=>t.path && t.path.split('/').join('\\').toLowerCase().startsWith(prefix)).length;
-      const card = document.createElement('div');
-      card.className = 'setting-item music-folder-browse';
-      card.style.justifyContent = 'space-between';
-      card.style.padding = '18px 24px';
-
+    if (request !== this.folderListRequest || this.currentView !== 'folders') return;
+    if (!folders?.length) {
+      container.innerHTML = '<div class="empty-hint">暂无监控目录，请先添加音乐文件夹。</div>';
+      return;
+    }
+    const scroll = document.getElementById('view-folders');
+    const top = scroll.scrollTop;
+    const cards = folders.map(folder => {
+      const model = browser.folderTree(this.allTracks,folder);
+      const key = browser.key(folder);
+      const card = document.createElement('section');
+      card.className = 'folder-card music-folder-card';
       card.innerHTML = `
-        <div style="display:flex; align-items:center; gap:16px; overflow:hidden;">
-          <div style="color:var(--accent-primary); flex-shrink:0; display:flex; align-items:center;">
-            <svg style="width:26px; height:26px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-            </svg>
-          </div>
-          <div style="min-width:0;">
-            <div style="font-weight:600; font-size:14px; color:#fff; text-overflow:ellipsis; overflow:hidden; white-space:nowrap;">${escapeHtml(folder)}</div>
-            <div style="font-size:12px; color:var(--text-muted); margin-top:4px;">包含已发现曲目：<strong>${count}</strong> 首</div>
+        <div class="music-folder-root">
+          <button type="button" class="music-folder-expand">›</button>
+          <button type="button" class="folder-open-button music-folder-name btn-browse-folder"></button>
+          <span class="music-folder-count"></span>
+          <div class="music-folder-actions">
+            <button type="button" class="glass-pill-btn btn-open-folder">打开位置</button>
+            <button type="button" class="glass-pill-btn btn-remove-folder">移除监控</button>
           </div>
         </div>
-        <div style="display:flex; gap:10px; flex-shrink:0; margin-left:14px;">
-          <button class="glass-pill-btn btn-browse-folder" style="padding:6px 14px;font-size:12px;">浏览歌曲</button>
-          <button class="glass-pill-btn btn-remove-folder" style="padding:6px 14px;font-size:12px;">移除监控</button>
-          <button class="glass-pill-btn btn-open-folder" data-path="${escapeHtml(folder)}" style="padding:6px 14px; font-size:12px;">在资源管理器中打开</button>
-        </div>
-      `;
-
-      card.querySelector('.btn-browse-folder').onclick=()=>this.openLibraryFolder(folder);
-      card.addEventListener('click',e=>{if(!e.target.closest('button'))this.openLibraryFolder(folder);});
-      card.querySelector('.btn-remove-folder').onclick=async()=>{
-        if(!await this.showGlassConfirm({title:'移除监控目录',message:'停止监控这个目录，并移出仅属于此目录的曲目？',subtext:'不会删除本地音乐文件；其他监控目录仍覆盖的曲目会保留。',confirmText:'移除监控'}))return;
-        const res=await window.glasswaveAPI.removeMusicFolder(folder);
-        if(res){this.setTracks(res.tracks);await this.renderFoldersList();}
+        <div class="music-folder-children" hidden></div>`;
+      const expand = card.querySelector('.music-folder-expand');
+      const name = card.querySelector('.btn-browse-folder');
+      const children = card.querySelector('.music-folder-children');
+      card.querySelector('.music-folder-count').textContent = `${model.count} 首`;
+      name.textContent = model.name;
+      name.title = folder;
+      name.onclick = () => this.openLibraryFolder(folder);
+      card.querySelector('.btn-open-folder').onclick = () => api.openFolderInExplorer(folder);
+      card.querySelector('.btn-remove-folder').onclick = async () => {
+        if (!await this.showGlassConfirm({title:'移除监控目录',message:'停止监控这个目录，并移出仅属于此目录的曲目？',subtext:'不会删除本地音乐文件；其他监控目录仍覆盖的曲目会保留。',confirmText:'移除监控'})) return;
+        const result = await api.removeMusicFolder(folder);
+        if (result) this.setTracks(result.tracks);
       };
-      card.querySelector('.btn-open-folder').onclick = () => {
-        window.glasswaveAPI.openFolderInExplorer(folder);
+      const syncChildren = () => {
+        const open = !this.collapsedMusicRoots.has(key);
+        children.hidden = !open;
+        expand.setAttribute('aria-expanded',String(open));
+        expand.setAttribute('aria-label',`${open?'折叠':'展开'} ${model.name}`);
+        if (open && !children.firstElementChild) {
+          children.append(...browser.orderedChildren(model).map(child=>this.createMusicFolderBranch(child,folder)));
+        }
       };
-
-      container.appendChild(card);
+      expand.disabled = !model.children.size;
+      if (model.children.size) {
+        expand.onclick = () => {
+          if (this.collapsedMusicRoots.has(key)) this.collapsedMusicRoots.delete(key);
+          else this.collapsedMusicRoots.add(key);
+          syncChildren();
+          this.refreshMusicFolderCheckboxes();
+        };
+        syncChildren();
+      }
+      return card;
     });
-
-
+    container.replaceChildren(...cards);
+    this.refreshMusicFolderCheckboxes();
+    scroll.scrollTop = top;
   }
 
   // =========================================================================

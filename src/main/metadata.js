@@ -2,10 +2,12 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const mm = require('music-metadata');
+const { NcmDecoder, isNcm } = require('./ncm');
 
 class MetadataParser {
   constructor(cacheDir, database = null) {
     this.cacheDir = cacheDir;
+    this.ncm = new NcmDecoder(cacheDir);
     this.db = database;
     this.coversDir = path.join(cacheDir, 'covers');
     if (!fs.existsSync(this.coversDir)) {
@@ -48,10 +50,10 @@ class MetadataParser {
   }
 
   // Scan all image files in a folder and return them
-  getImagesInDir(dirPath) {
-    if (!dirPath || !fs.existsSync(dirPath)) return [];
+  async getImagesInDir(dirPath) {
+    if (!dirPath) return [];
     try {
-      const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+      const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
       const imgExts = new Set(['.jpg', '.jpeg', '.png', '.webp', '.bmp']);
       const images = [];
       for (const entry of entries) {
@@ -107,6 +109,31 @@ class MetadataParser {
 
   // In-memory cache for fast, zero-stutter cover resolution (avoids repeated disk I/O and Base64 encoding)
   coverDataUrlCache = new Map();
+  coverCacheSize = 0;
+
+  async cacheEmbeddedCover(filename, data) {
+    try {
+      await fs.promises.access(filename);
+      return;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    const temporary = filename + '.' + crypto.randomUUID() + '.tmp';
+    try {
+      await fs.promises.writeFile(temporary,data,{flag:'wx'});
+      await fs.promises.rename(temporary,filename);
+    } finally {
+      await fs.promises.unlink(temporary).catch(()=>{});
+    }
+  }
+
+  ncmPicture(decoded) {
+    const data = decoded.cover;
+    if (!data?.length || data.length > 6 * 1024 * 1024) return null;
+    if (data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return { data, format: 'image/png' };
+    if (data[0] === 0xff && data[1] === 0xd8) return { data, format: 'image/jpeg' };
+    return null;
+  }
 
   // Convert an image file or buffer to Base64 Data URL ONLY when requested for the currently playing track
   async getCoverDataUrl(targetPath) {
@@ -115,20 +142,21 @@ class MetadataParser {
       if (targetPath.startsWith('data:') || targetPath.startsWith('http')) return targetPath;
 
       // Check memory cache first for instant 0ms return
-      if (this.coverDataUrlCache.has(targetPath)) {
-        return this.coverDataUrlCache.get(targetPath);
+      const cached = isNcm(targetPath) ? null : this.coverDataUrlCache.get(targetPath);
+      if (cached) {
+        this.coverDataUrlCache.delete(targetPath);
+        this.coverDataUrlCache.set(targetPath,cached);
+        return cached;
       }
-
-      if (!fs.existsSync(targetPath)) return null;
 
       const ext = path.extname(targetPath).toLowerCase();
       const imageExts = new Set(['.jpg', '.jpeg', '.png', '.webp', '.bmp']);
-      const audioExts = new Set(['.mp3', '.flac', '.wav', '.m4a', '.ogg', '.aac', '.opus', '.wma']);
+      const audioExts = new Set(['.mp3', '.flac', '.wav', '.m4a', '.ogg', '.aac', '.opus', '.wma', '.ncm']);
 
       let dataUrl = null;
 
       if (imageExts.has(ext)) {
-        const stats = fs.statSync(targetPath);
+        const stats = await fs.promises.stat(targetPath);
         // Only read image files within reasonable bounds (<= 6MB) to protect IPC bandwidth
         if (stats.size > 6 * 1024 * 1024) return null;
 
@@ -137,13 +165,14 @@ class MetadataParser {
         else if (ext === '.webp') mime = 'image/webp';
         else if (ext === '.bmp') mime = 'image/bmp';
 
-        const buf = fs.readFileSync(targetPath);
+        const buf = await fs.promises.readFile(targetPath);
         dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
       } else if (audioExts.has(ext)) {
         // Direct Extraction of Song's Embedded Artwork (自带内嵌封面)
         try {
-          const meta = await mm.parseFile(targetPath, { skipCovers: false });
-          const pic = this.extractEmbeddedPicture(meta);
+          const decoded = isNcm(targetPath) ? await this.ncm.prepare(targetPath) : null;
+          const meta = await mm.parseFile(decoded?.audioPath || targetPath, { skipCovers: false });
+          const pic = this.extractEmbeddedPicture(meta) || (decoded ? this.ncmPicture(decoded) : null);
           if (pic && pic.data && pic.data.length > 0) {
             let mime = 'image/jpeg';
             if (pic.format) {
@@ -158,9 +187,7 @@ class MetadataParser {
               const hash = crypto.createHash('md5').update(pic.data).digest('hex');
               const fileExt = mime.includes('png') ? 'png' : (mime.includes('webp') ? 'webp' : 'jpg');
               const cachedCoverFile = path.join(this.coversDir, `${hash}.${fileExt}`);
-              if (!fs.existsSync(cachedCoverFile)) {
-                fs.writeFileSync(cachedCoverFile, pic.data);
-              }
+              await this.cacheEmbeddedCover(cachedCoverFile,pic.data);
               if (this.db) {
                 this.db.updateTrackCover(targetPath, cachedCoverFile);
               }
@@ -171,33 +198,34 @@ class MetadataParser {
         }
       }
 
-      if (dataUrl) {
-        // Keep memory cache under 150 items
-        if (this.coverDataUrlCache.size > 150) {
-          const firstKey = this.coverDataUrlCache.keys().next().value;
-          this.coverDataUrlCache.delete(firstKey);
+      if (dataUrl && dataUrl.length <= 24 * 1024 * 1024) {
+        this.coverCacheSize -= this.coverDataUrlCache.get(targetPath)?.length || 0;
+        this.coverDataUrlCache.delete(targetPath);
+        this.coverDataUrlCache.set(targetPath,dataUrl);
+        this.coverCacheSize += dataUrl.length;
+        while (this.coverCacheSize > 24 * 1024 * 1024 || this.coverDataUrlCache.size > 150) {
+          const [key,value] = this.coverDataUrlCache.entries().next().value;
+          this.coverCacheSize -= value.length;
+          this.coverDataUrlCache.delete(key);
         }
-        this.coverDataUrlCache.set(targetPath, dataUrl);
       }
 
       return dataUrl;
     } catch (err) {
-      console.warn('Failed to resolve cover data URL:', targetPath, err);
+      if (!['ENOENT','ENOTDIR'].includes(err.code)) console.warn('Failed to resolve cover data URL:', err.message);
       return null;
     }
   }
 
   // Comprehensive multi-level artwork search engine returning disk file paths (No Base64 in DB)
-  findCoverArtwork(filePath, songTitle, embeddedPic) {
+  async findCoverArtwork(filePath, songTitle, embeddedPic) {
     // 1. Embedded Artwork: extract and cache to disk once
     if (embeddedPic && embeddedPic.data && embeddedPic.data.length > 0) {
       try {
         const hash = crypto.createHash('md5').update(embeddedPic.data).digest('hex');
         const ext = (embeddedPic.format && embeddedPic.format.includes('png')) ? 'png' : 'jpg';
         const targetPath = path.join(this.coversDir, `${hash}.${ext}`);
-        if (!fs.existsSync(targetPath)) {
-          fs.writeFileSync(targetPath, embeddedPic.data);
-        }
+        await this.cacheEmbeddedCover(targetPath,embeddedPic.data);
         return targetPath;
       } catch (e) {
         console.warn('Failed to cache embedded artwork:', e);
@@ -209,7 +237,7 @@ class MetadataParser {
     const cleanSongTitle = (songTitle || '').toLowerCase().trim();
 
     // 2. Search in the SAME directory
-    const sameDirImages = this.getImagesInDir(dir);
+    const sameDirImages = await this.getImagesInDir(dir);
     if (sameDirImages.length > 0) {
       // 2a. Image whose name contains the song title or vice versa
       for (const img of sameDirImages) {
@@ -241,8 +269,8 @@ class MetadataParser {
     const subfolderNames = ['front', 'covers', 'cover', 'artwork', 'scans'];
     for (const sub of subfolderNames) {
       const subPath = path.join(dir, sub);
-      if (fs.existsSync(subPath)) {
-        const subImages = this.getImagesInDir(subPath);
+      const subImages = await this.getImagesInDir(subPath);
+      if (subImages.length) {
         for (const img of subImages) {
           if (cleanSongTitle && (img.baseName.includes(cleanSongTitle) || cleanSongTitle.includes(img.baseName))) {
             return img.path;
@@ -266,21 +294,19 @@ class MetadataParser {
       const coverDirCandidates = ['封面', 'Covers', 'covers', 'Artwork', 'artwork'];
       for (const candName of coverDirCandidates) {
         const coverDirPath = path.join(parentDir, candName);
-        if (fs.existsSync(coverDirPath)) {
-          const candImages = this.getImagesInDir(coverDirPath);
-          for (const img of candImages) {
-            if (cleanSongTitle && (img.baseName.includes(cleanSongTitle) || cleanSongTitle.includes(img.baseName))) {
-              return img.path;
-            }
-            if (songBase.includes(img.baseName) || img.baseName.includes(songBase)) {
-              return img.path;
-            }
+        const candImages = await this.getImagesInDir(coverDirPath);
+        for (const img of candImages) {
+          if (cleanSongTitle && (img.baseName.includes(cleanSongTitle) || cleanSongTitle.includes(img.baseName))) {
+            return img.path;
+          }
+          if (songBase.includes(img.baseName) || img.baseName.includes(songBase)) {
+            return img.path;
           }
         }
       }
 
       // Check for folder-level image in parent (e.g. REG.jpg or cover.jpg)
-      const parentImages = this.getImagesInDir(parentDir);
+      const parentImages = await this.getImagesInDir(parentDir);
       for (const img of parentImages) {
         if (songBase.includes(img.baseName) || (cleanSongTitle && cleanSongTitle.includes(img.baseName))) {
           return img.path;
@@ -387,16 +413,26 @@ class MetadataParser {
   }
 
   async parseFile(filePath) {
+    // Cache paths are for decoding only; the original path remains the library identity.
+    const decoded = isNcm(filePath) ? await this.ncm.prepare(filePath) : null;
+    const audioPath = decoded?.audioPath || filePath;
     try {
-      const stats = fs.statSync(filePath);
+      const stats = await fs.promises.stat(filePath);
       let metadata = {};
       try {
-        metadata = await mm.parseFile(filePath, { skipCovers: false });
+        metadata = await mm.parseFile(audioPath, { skipCovers: false });
       } catch (e) {
         console.warn('Metadata parse warning:', filePath, e.message);
       }
 
-      const common = metadata.common || {};
+      const common = { ...metadata.common };
+      if (decoded) {
+        const tags = decoded.metadata;
+        if (!common.title && typeof tags.musicName === 'string') common.title = tags.musicName;
+        if (!common.album && typeof tags.album === 'string') common.album = tags.album;
+        if (!common.artist && Array.isArray(tags.artist)) common.artist = tags.artist
+          .filter(entry => Array.isArray(entry) && typeof entry[0] === 'string').map(entry => entry[0]).join(' / ');
+      }
       const format = metadata.format || {};
 
       // Robust artist, title, album extraction
@@ -409,11 +445,11 @@ class MetadataParser {
       const duration = format.duration ? Math.round(format.duration) : 0;
 
       // Extract Cover Artwork via 7-level multi-strategy search (prioritizing native embedded picture)
-      const embeddedPic = this.extractEmbeddedPicture(metadata);
-      const coverPath = this.findCoverArtwork(filePath, title, embeddedPic);
+      const embeddedPic = this.extractEmbeddedPicture(metadata) || (decoded ? this.ncmPicture(decoded) : null);
+      const coverPath = await this.findCoverArtwork(filePath, title, embeddedPic);
 
       // Extract Audio Spec for HiFi badge & audiophile inspector
-      const ext = path.extname(filePath).slice(1).toUpperCase();
+      const ext = path.extname(audioPath).slice(1).toUpperCase();
       const isLossless = format.lossless || ext === 'FLAC' || ext === 'WAV' || ext === 'APE' || ext === 'ALAC';
       const sampleRate = format.sampleRate || 44100;
       const bitsPerSample = format.bitsPerSample || (isLossless ? (ext === 'WAV' ? 24 : 16) : 16);
@@ -449,9 +485,9 @@ class MetadataParser {
         size: stats.size
       };
     } catch (err) {
-      const stats = fs.statSync(filePath);
+      const stats = await fs.promises.stat(filePath);
       const rawBase = path.basename(filePath, path.extname(filePath));
-      const coverPath = this.findCoverArtwork(filePath, rawBase, null);
+      const coverPath = await this.findCoverArtwork(filePath, rawBase, null);
 
       return {
         id: crypto.createHash('md5').update(filePath).digest('hex'),

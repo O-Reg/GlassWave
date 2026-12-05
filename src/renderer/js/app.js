@@ -124,21 +124,36 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Subscribe to live background file system changes (add/modify/delete)
     let pendingLibraryUpdate = null, libraryUpdateTimer = null;
-    api.onLibraryUpdated((updatedTracks) => {
-      pendingLibraryUpdate = updatedTracks;
+    const browsingLibrary = () => ui.currentView === 'library' && (ui.isLibraryScrolling || ui.isDraggingScrollbar);
+    const scheduleLibraryUpdate = () => {
       if (libraryUpdateTimer !== null) return;
-      libraryUpdateTimer = setTimeout(() => {
+      libraryUpdateTimer = setTimeout(async () => {
         libraryUpdateTimer = null;
-        const tracks = pendingLibraryUpdate;pendingLibraryUpdate = null;
+        const update = pendingLibraryUpdate;
+        if (!update) return;
+        if (browsingLibrary()) { scheduleLibraryUpdate(); return; }
+        let tracks = update.tracks;
+        if (ui.allTracks !== update.previous) {
+          // A manual edit may have refreshed the library while the watcher update was queued.
+          const current = ui.allTracks;
+          try { tracks = await api.getTracks(); } catch { return; }
+          if (pendingLibraryUpdate !== update) return;
+          if (ui.allTracks !== current || browsingLibrary()) { scheduleLibraryUpdate(); return; }
+        }
+        pendingLibraryUpdate = null;
         libraryTracks = tracks;
         const started = performance.now();
         ui.setTracks(tracks);
         if (!audioEngine.playbackQueue || audioEngine.playbackQueue.length === 0) {
-          audioEngine.playbackQueue = [...tracks];ui.renderQueue();
+          audioEngine.playbackQueue = [...ui.getAllSongsTracks(tracks)];ui.renderQueue();
         }
         const duration = performance.now() - started;
         if (duration > 100) console.warn('[Performance] library-update', {tracks:tracks.length, durationMs:Math.round(duration)});
       }, 120);
+    };
+    api.onLibraryUpdated((tracks) => {
+      pendingLibraryUpdate = { tracks, previous: ui.allTracks };
+      scheduleLibraryUpdate();
     });
 
     // Media callbacks are bound before asynchronous library initialization.
@@ -199,7 +214,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // A) If real library tracks exist
     if (libraryTracks && libraryTracks.length > 0) {
-      audioEngine.restoreStartupQueue(libraryTracks, saved, ui.categories || []);
+      audioEngine.restoreStartupQueue(libraryTracks, saved, ui.categories || [], ui.getAllSongsTracks(libraryTracks));
+      if (!audioEngine.playbackQueue.length) { ui.renderQueue(); return; }
 
       // Check settings for autoplay, launch shuffle, and remember progress
       let isAutoplay = true;
@@ -241,7 +257,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       ui.renderQueue();
 
       // Restore seek position ONLY if NOT launchShuffle, rememberProgress is enabled, and saved.currentTime > 0
-      if (!isLaunchShuffle && isRememberProgress && saved && saved.currentTime > 0) {
+      if (!isLaunchShuffle && isRememberProgress && saved?.lastTrackPath === trackToPlay.path && saved.currentTime > 0) {
         if (audioEngine.audio.readyState >= 1) audioEngine.seek(saved.currentTime);
         else audioEngine.audio.addEventListener('loadedmetadata', () => { if (audioEngine.currentTrack?.path === trackToPlay.path) audioEngine.seek(saved.currentTime); }, { once: true });
       }

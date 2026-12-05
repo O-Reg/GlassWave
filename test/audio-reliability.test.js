@@ -8,7 +8,7 @@ function fixture(){
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../src/renderer/js/audioReliability.js'),'utf8'),sandbox);
   let fades=0;const monitor=sandbox.window.GlassWaveAudioReliability.install(context,audio,{devices,fadeIn:()=>fades++,log:(event,data)=>logs.push({event,...data})});
   const tick=async()=>{const [key,timer]=[...timers.entries()][0];timers.delete(key);now=timer.at;await timer.fn();};
-  return {context,audio,monitor,devices,timers,logs,tick,fades:()=>fades};
+  return {context,audio,monitor,devices,timers,logs,tick,advance:ms=>{now+=ms;},fades:()=>fades};
 }
 test('a render error followed by suspension recovers the same source without loading or seeking',async()=>{
   const f=fixture();f.context.emit('error');f.context.state='suspended';f.context.emit('statechange');f.context.emit('error');assert.equal(f.timers.size,1);
@@ -33,6 +33,18 @@ test('duplicate launches activate the existing window while preserving mode',()=
   const window={isDestroyed:()=>false,isMinimized:()=>true,restore:()=>calls.push('restore'),show:()=>calls.push('show'),focus:()=>calls.push('focus')};
   assert.equal(acquire(app,()=>window),true);events['second-instance']();assert.deepEqual(calls,['restore','show','focus']);
   let subscribed=false;assert.equal(acquire({requestSingleInstanceLock:()=>false,on:()=>subscribed=true},()=>null),false);assert.equal(subscribed,false);
+});
+test('buffer diagnostics distinguish a timeline seek from interrupted playback',()=>{
+  const f=fixture();
+  f.audio.buffered={length:1,start:()=>72,end:()=>75};
+  f.audio.seeking=true;f.audio.readyState=2;f.audio.emit('waiting');
+  assert.equal(f.logs.at(-1).phase,'seek');assert.equal(f.logs.at(-1).bufferAheadMs,2000);
+  f.advance(6000);f.audio.emit('playing');
+  assert.ok(!f.logs.some(record=>record.event==='playback-buffer-recovered'));
+  f.audio.seeking=false;f.audio.buffered.length=0;f.audio.emit('waiting');
+  assert.equal(f.logs.at(-1).phase,'playback');assert.equal(f.logs.at(-1).bufferAheadMs,0);
+  f.advance(145);f.audio.readyState=4;f.audio.emit('playing');
+  assert.equal(f.logs.at(-1).durationMs,145);
 });
 test('audio context requests playback buffering and healthy flat audio has no extra effects',()=>{
   let options;const node=()=>({gain:{value:0},frequency:{value:0},Q:{value:0},connect(){}}),ctx={state:'running',destination:node(),createGain:node,createAnalyser:node,createMediaElementSource:node,createBiquadFilter:node};

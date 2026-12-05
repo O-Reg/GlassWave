@@ -8,6 +8,7 @@ function fixture(){
     loadTuning(){this.tuning=JSON.parse(values.getItem('glasswave_visual_tuning')||'{}');},
     setIntensity(v){this.intensity=v;},setPositionPreset(v){this.positionPreset=v;},setOffsetY(v){this.offsetY=v;},setScale(v){this.visScale=v;},setEnabled(v){this.enabled=v;}},
     colorEngine:{restoreSettings(){calls.push('colors');}},parallax:{setEnabled(v){calls.push(['parallax',v]);}},
+    setVisualizerEnabled(v){this.visualizer.setEnabled(v);},
     switchVisualizerMode(v){this.visualizer.mode=v;},initCustomWallpaper(){calls.push(['background',values.getItem('glasswave_custom_bg')]);},
     updateDesktopReveal(v){calls.push(['reveal',v]);},updateWindowGlassRatio(v){calls.push(['glass',v]);}};
   for(const name of ['renderThemePresets','renderPureColors','bindAmbientGlowControls','saveVisualizerModeControls','syncVisualizerTuningUI','syncVisualizerCustomizationUI','renderCustomPresets'])ui[name]=()=>{};

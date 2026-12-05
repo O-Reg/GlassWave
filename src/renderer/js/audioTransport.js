@@ -4,31 +4,57 @@
     const current=param.value;
     if(param.cancelAndHoldAtTime)param.cancelAndHoldAtTime(t);
     else param.cancelScheduledValues(t);
-    // Explicitly anchor a new ramp at the current value. Otherwise a completed
-    // older ramp can become its starting point and jump the gain immediately.
+    // Explicitly anchor this ramp even if there is no pending native automation to hold.
     param.setValueAtTime(current,t);
     param.linearRampToValueAtTime(value,t+seconds);
+    return t+seconds;
   }
   class Transport {
     constructor(context,audio,gain,{onSettled=()=>{},onError=()=>{},flush=()=>{}}={}){
       Object.assign(this,{context,audio,gain,onSettled,onError,flush});this.operation=null;this.timer=null;this.pauseTimer=null;this.watchdog=null;this.scrubbing=false;this.deferredSeek=null;
-      this.bindings=[];
-      for(const event of ['seeked','canplay','loadeddata','playing'])this.listen(event,()=>this.ready());
+      this.bindings=[];this.buffering=false;this.fadeOutUntil=null;
+      for(const event of ['seeked','canplay','loadeddata'])this.listen(event,()=>this.ready());
+      this.listen('waiting',()=>{
+        if(this.operation||this.buffering||this.audio.paused||this.audio.ended||this.mediaReady())return;
+        this.buffering=true;
+        this.silence();
+      });
+      this.listen('playing',()=>{
+        const resumed=this.buffering&&this.mediaReady();
+        if(resumed)this.buffering=false;
+        const operation=this.operation;
+        this.ready();
+        if(resumed&&!operation)this.release();
+      });
+      for(const event of ['pause','ended','emptied'])this.listen(event,()=>{this.buffering=false;});
       this.listen('loadedmetadata',()=>{if(this.deferredSeek!==null){const target=this.deferredSeek;this.deferredSeek=null;this.seek(target);}else this.ready();});
-      this.listen('error',()=>{this.cancel(false);this.gain.gain.value=0;});
+      this.listen('error',()=>{this.buffering=false;this.cancel(false);this.silence();});
     }
     listen(event,fn){this.audio.addEventListener(event,fn);this.bindings.push([event,fn]);}
-    silence(){ramp(this.gain.gain,0,this.context,.008);}
-    release(){if(!this.scrubbing)ramp(this.gain.gain,1,this.context,.016);}
+    silence(){
+      // Pointer down, pointer up, and superseded seeks share the same fade to silence.
+      this.fadeOutUntil??=ramp(this.gain.gain,0,this.context,.008);
+      return this.fadeOutUntil;
+    }
+    release(){
+      if(this.scrubbing||this.buffering)return;
+      this.fadeOutUntil=null;
+      ramp(this.gain.gain,1,this.context,.024);
+    }
+    mediaReady(){
+      const audio=this.audio;
+      const atEnd=audio.ended||(Number.isFinite(audio.duration)&&audio.currentTime>=audio.duration);
+      return !audio.seeking&&audio.readyState>=(audio.paused||atEnd?2:3);
+    }
     cancel(release=true){
       clearTimeout(this.timer);clearTimeout(this.watchdog);this.timer=this.watchdog=null;
       if(this.operation)this.operation.resolve(false);this.operation=null;this.deferredSeek=null;
       if(release)this.release();
     }
     create(kind,action){
-      this.cancel(false);this.silence();
+      this.cancel(false);
+      const fadeEnd=this.silence(),deadline=Date.now()+500;
       let resolve;const promise=new Promise(r=>resolve=r),op={kind,resolve,committed:false};this.operation=op;
-      const fadeEnd=this.context.currentTime+.008,deadline=Date.now()+500;
       const commit=()=>{
         this.timer=null;if(this.operation!==op)return;
         // Wall-clock timers may fire before the next large playback render quantum.
@@ -40,7 +66,7 @@
         op.committed=true;
         try{action();this.watchdog=setTimeout(()=>{
           if(this.operation!==op)return;
-          if(!this.audio.seeking&&this.audio.readyState>=2)this.ready();
+          if(this.mediaReady())this.ready();
           else{this.cancel(false);this.onError('读取目标音频位置超时，请重试或切换歌曲');}
         },8000);}catch(error){this.cancel();this.onError(error.message);}
       };
@@ -48,7 +74,7 @@
       return promise;
     }
     ready(){
-      const op=this.operation;if(!op||!op.committed||this.audio.seeking||this.audio.readyState<2)return;
+      const op=this.operation;if(!op||!op.committed||!this.mediaReady())return;
       clearTimeout(this.watchdog);this.watchdog=null;this.operation=null;op.resolve(true);this.release();this.onSettled();
     }
     seek(value){

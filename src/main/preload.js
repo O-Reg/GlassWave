@@ -101,6 +101,7 @@ contextBridge.exposeInMainWorld('glasswaveAPI', {
   addCustomTag: (tag) => ipcRenderer.invoke('library-add-custom-tag', tag),
   removeCustomTag: (tag) => ipcRenderer.invoke('library-remove-custom-tag', tag),
   inspectAudioSpec: (filePath) => ipcRenderer.invoke('audio-inspect-spec', filePath),
+  resolveNcmSource: (filePath) => ipcRenderer.invoke('audio-resolve-ncm', filePath),
 
   // Playback History
   recordHistory: (trackPath) => ipcRenderer.invoke('library-record-history', trackPath),

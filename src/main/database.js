@@ -132,7 +132,14 @@ class LibraryDatabase {
       const tempDb = `${this.dbFile}.tmp`;
       fs.writeFileSync(tempDb, JSON.stringify(trackList), 'utf8');
       fs.renameSync(tempDb, this.dbFile);
+      this.saveConfig();
+    } catch (e) {
+      console.error('Failed to save database:', e);
+    }
+  }
 
+  saveConfig() {
+    try {
       this.config.hiddenTrackPaths = Array.from(this.hiddenPaths);
       this.config.favorites = Array.from(this.favorites);
       this.config.categories = this.categories;
@@ -147,7 +154,7 @@ class LibraryDatabase {
       fs.writeFileSync(tempConf, JSON.stringify(this.config), 'utf8');
       fs.renameSync(tempConf, this.configFile);
     } catch (e) {
-      console.error('Failed to save database:', e);
+      console.error('Failed to save library settings:', e);
     }
   }
 
@@ -219,23 +226,20 @@ class LibraryDatabase {
     return this.getAllTracks();
   }
 
-  batchRemoveTracks(filePaths) {
+  batchRemoveTracks(filePaths, { persist = true } = {}) {
     if (Array.isArray(filePaths)) {
-      filePaths.forEach(filePath => {
-        if (filePath) {
-          this.tracks.delete(filePath);
-          this.hiddenPaths.delete(filePath);
-          this.favorites.delete(filePath);
-          this.categories.forEach(cat => {
-            if (Array.isArray(cat.trackPaths)) {
-              cat.trackPaths = cat.trackPaths.filter(p => p !== filePath);
-            }
-          });
-        }
-      });
-      this.save();
+      const removed = new Set(filePaths.filter(Boolean));
+      for (const filePath of removed) {
+        this.tracks.delete(filePath);
+        this.hiddenPaths.delete(filePath);
+        this.favorites.delete(filePath);
+      }
+      for (const category of this.categories) {
+        if (Array.isArray(category.trackPaths)) category.trackPaths = category.trackPaths.filter(p => !removed.has(p));
+      }
+      if (persist) this.save();
     }
-    return this.getAllTracks();
+    if (persist) return this.getAllTracks();
   }
 
   updateTrackCover(filePath, coverPath) {
@@ -547,7 +551,7 @@ class LibraryDatabase {
     if (this.history.length > 100) {
       this.history = this.history.slice(0, 100);
     }
-    this.save();
+    this.saveConfig();
   }
 
   recordHistory(trackPath) {

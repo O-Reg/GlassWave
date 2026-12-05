@@ -1,5 +1,6 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage, globalShortcut, screen, nativeTheme, powerMonitor } = require('electron');
 const path = require('path');
+const { pathToFileURL } = require('node:url');
 const fs = require('fs');
 
 const MetadataParser = require('./metadata');
@@ -1132,7 +1133,8 @@ function createWindow() {
   ipcMain.handle('library-get-history', () => database ? database.getHistory() : []);
 
   // Drag-and-drop Import with Duplicate Detection
-  const SUPPORTED_EXTS = new Set(['.mp3', '.flac', '.wav', '.m4a', '.ogg', '.aac', '.opus', '.wma']);
+  const temporaryNcmTracks = new Set();
+  const SUPPORTED_EXTS = new Set(['.mp3', '.flac', '.wav', '.m4a', '.ogg', '.aac', '.opus', '.wma', '.ncm']);
   function resolveAudioFiles(filePaths) {
     const list = [];
     function walk(p) {
@@ -1193,6 +1195,7 @@ function createWindow() {
     const newTracks = [];
     let duplicateCount = 0;
     let newCount = 0;
+    const errors = [];
 
     for (const filePath of audioFiles) {
       const isExisting = existingMap.has(filePath);
@@ -1200,15 +1203,32 @@ function createWindow() {
         duplicateCount++;
         results.push(existingMap.get(filePath));
       } else {
-        newCount++;
         if (parser) {
-          const meta = await parser.parseFile(filePath);
-          results.push(meta);
-          newTracks.push(meta);
+          try {
+            const meta = await parser.parseFile(filePath);
+            results.push(meta);
+            newTracks.push(meta);
+            newCount++;
+            if (path.extname(filePath).toLowerCase() === '.ncm') {
+              temporaryNcmTracks.add(path.resolve(filePath));
+              if (temporaryNcmTracks.size > 8192) temporaryNcmTracks.delete(temporaryNcmTracks.values().next().value);
+            }
+          } catch (error) {
+            errors.push({ path: filePath, message: error.message });
+          }
         }
       }
     }
-    return { tracks: results, newTracks, duplicateCount, newCount };
+    return { tracks: results, newTracks, duplicateCount, newCount, errors };
+  });
+
+  ipcMain.handle('audio-resolve-ncm', async (event, track) => {
+    if (event.sender !== mainWindow?.webContents || typeof track !== 'string' || !path.isAbsolute(track) || path.extname(track).toLowerCase() !== '.ncm') {
+      return { error: '无效的 NCM 播放请求' };
+    }
+    if (!database?.getTrack(track) && !temporaryNcmTracks.has(path.resolve(track))) return { error: '请先从曲库或拖放打开这首歌曲' };
+    try { return { url: pathToFileURL((await parser.ncm.prepare(track)).audioPath).href }; }
+    catch (error) { return { error: error.message }; }
   });
 
   ipcMain.handle('library-import-tracks', (event, newTracks) => {
@@ -1229,7 +1249,8 @@ function createWindow() {
     userData: app.getPath('userData'),
     isKnownTrack: track => !!database.getTrack(track) || path.resolve(track).toLowerCase() === path.resolve(featuredTrackPath()).toLowerCase(),
     readEmbedded: async track => {
-      const metadata = await require('music-metadata').parseFile(track, { skipCovers: true });
+      const audioPath = path.extname(track).toLowerCase() === '.ncm' ? (await parser.ncm.prepare(track)).audioPath : track;
+      const metadata = await require('music-metadata').parseFile(audioPath, { skipCovers: true });
       const lyrics = metadata.common?.lyrics;
       return Array.isArray(lyrics) ? lyrics.find(value => typeof value === 'string') : typeof lyrics === 'string' ? lyrics : null;
     }

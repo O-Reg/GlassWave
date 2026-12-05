@@ -1,15 +1,20 @@
 const fs = require('fs');
 const path = require('path');
 const chokidar = require('chokidar');
-const AUDIO_EXTS = new Set(['.mp3','.flac','.wav','.aac','.m4a','.ogg','.opus','.aiff','.wma']);
+const AUDIO_EXTS = new Set(['.mp3','.flac','.wav','.aac','.m4a','.ogg','.opus','.aiff','.wma','.ncm']);
 const IMAGE_EXTS = new Set(['.jpg','.jpeg','.png','.webp','.bmp']);
+const RECONCILE_INTERVAL_MS = 120000;
 const inside=(p,root)=>{const r=path.relative(root,p);return r==='' || (r!=='..'&&!r.startsWith('..'+path.sep)&&!path.isAbsolute(r));};
 class LibraryScanner {
   constructor(database,metadataParser,onUpdateCallback) {
     this.db=database;this.parser=metadataParser;this.onUpdate=onUpdateCallback;
     this.watchers=new Map();this.scans=new Map();this.versions=new Map();this.debounceTimer=null;
+    this.folderChecks=new Map();this.scanTail=Promise.resolve();
     this.pendingUpdates=new Map();this.activeUpdates=0;this.closed=false;
-    this.reconcileTimer=setInterval(()=>this.reconcile(),30000);this.reconcileTimer.unref();
+    this.reconcileTimer=setInterval(()=>{
+      this.reconcile().catch(error=>console.warn('Music reconciliation:',error.message));
+    },RECONCILE_INTERVAL_MS);
+    this.reconcileTimer.unref();
   }
   isSupportedAudio(p){return AUDIO_EXTS.has(path.extname(p).toLowerCase());}
   isSupportedImage(p){return IMAGE_EXTS.has(path.extname(p).toLowerCase());}
@@ -55,11 +60,15 @@ class LibraryScanner {
   }
   scanDirectory(root){
     if(this.scans.has(root))return this.scans.get(root);
-    const watcher=this.watchers.get(root),valid=()=>!watcher||this.watchers.get(root)===watcher;
-    const job=this.scan(root,valid).finally(()=>this.scans.delete(root));this.scans.set(root,job);return job;
+    const watcher=this.watchers.get(root);
+    const valid=()=>!this.closed&&(!watcher||this.watchers.get(root)===watcher);
+    const job=this.scanTail.then(()=>{if(valid())return this.scan(root,valid);}).finally(()=>this.scans.delete(root));
+    this.scanTail=job.catch(error=>console.warn('Music scan:',error.message));
+    this.scans.set(root,job);
+    return job;
   }
   async scan(root,valid){
-    let changed=false;const missing=[];
+    let changed=false;const missing=new Map();
     // Index once: never enrich and re-walk the complete library for every folder.
     const tracks=this.db.tracks instanceof Map?[...this.db.tracks.values()]:this.db.getAllTracks();
     const children=new Map();let work=0;
@@ -79,10 +88,12 @@ class LibraryScanner {
       if(!valid())return;
       let entries;
       try{entries=await fs.promises.readdir(dir,{withFileTypes:true});}
-      catch(e){if(['ENOENT','ENOTDIR'].includes(e.code))for(const paths of children.get(dir)?.values()||[])missing.push(...paths);return;}
+      catch { return; }
       const names=new Set(entries.map(e=>e.name.toLowerCase()));
       // Only prune absent children of directories that were successfully read.
-      for(const [name,paths] of children.get(dir)||[])if(!names.has(name))missing.push(...paths);
+      for(const [name,paths] of children.get(dir)||[]) {
+        if(!names.has(name))for(const file of paths)missing.set(file,this.versions.get(file));
+      }
       for(const e of entries){
         if(++work%64===0)await new Promise(resolve=>setImmediate(resolve));
         if(!valid())return;
@@ -94,7 +105,16 @@ class LibraryScanner {
       }
     };
     await walk(root);if(!valid())return;
-    if(missing.length){for(const p of missing)this.versions.set(p,(this.versions.get(p)||0)+1);this.db.batchRemoveTracks([...new Set(missing)]);changed=true;}
+    if(missing.size){
+      // A disconnected or sleeping disk may transiently report paths as missing.
+      // Only remove names absent from a readable directory on an available root.
+      const rootAvailable = await fs.promises.access(root).then(()=>true,()=>false);
+      if(rootAvailable && valid()){
+        const removed = [...missing].filter(([file,version])=>this.versions.get(file)===version).map(([file])=>file);
+        for(const p of removed)this.versions.set(p,(this.versions.get(p)||0)+1);
+        if(removed.length){this.db.batchRemoveTracks(removed,{persist:false});changed=true;}
+      }
+    }
     if(changed)this.scheduleSaveAndUpdate();
   }
   watchFolder(root){
@@ -103,22 +123,39 @@ class LibraryScanner {
     this.watchers.set(root,watcher);
     const valid=()=>this.watchers.get(root)===watcher;
     const update=p=>{if(valid()&&(this.isSupportedAudio(p)||this.isSupportedImage(p)))this.queueFileUpdate(p,valid);};
-    watcher.on('add',update).on('change',update).on('unlink',p=>{
-      if(!valid()||!this.isSupportedAudio(p))return;
-      this.versions.set(p,(this.versions.get(p)||0)+1);this.db.batchRemoveTracks([p]);this.scheduleSaveAndUpdate();
-    }).on('unlinkDir',dir=>{
-      if(!valid())return;const removed=this.db.getAllTracks().filter(t=>inside(t.path,dir)).map(t=>t.path);
-      for(const p of removed)this.versions.set(p,(this.versions.get(p)||0)+1);
-      if(removed.length){this.db.batchRemoveTracks(removed);this.scheduleSaveAndUpdate();}
-    }).on('ready',()=>{if(valid())this.scanDirectory(root);}).on('error',e=>console.warn('Music watcher:',root,e.message));
+    const verifyRemoval=()=>{
+      if(!valid()||this.folderChecks.has(root))return;
+      const timer=setTimeout(async()=>{
+        this.folderChecks.delete(root);
+        try {
+          await this.scans.get(root);
+          if(valid())await this.scanDirectory(root);
+        } catch(error){
+          console.warn('Music removal check:',error.message);
+        }
+      },750);
+      this.folderChecks.set(root,timer);
+    };
+    watcher.on('add',update).on('change',update)
+      .on('unlink',p=>{if(this.isSupportedAudio(p))verifyRemoval();})
+      .on('unlinkDir',verifyRemoval)
+      .on('ready',()=>{if(valid())this.scanDirectory(root).catch(()=>{});})
+      .on('error',e=>console.warn('Music watcher:',root,e.message));
   }
-  async unwatchFolder(root){const w=this.watchers.get(root);this.watchers.delete(root);if(w)await w.close();}
+  async unwatchFolder(root){
+    clearTimeout(this.folderChecks.get(root));this.folderChecks.delete(root);
+    const w=this.watchers.get(root);this.watchers.delete(root);if(w)await w.close();
+  }
   scheduleSaveAndUpdate(){
     // Bounded batching: a continuous import must not postpone the UI forever.
     if(this.debounceTimer)return;
     this.debounceTimer=setTimeout(()=>{this.debounceTimer=null;this.db.save();this.triggerUpdate();},750);
   }
   triggerUpdate(){if(this.onUpdate)this.onUpdate(this.db.getAllTracks());}
-  async close(){this.closed=true;this.pendingUpdates.clear();clearInterval(this.reconcileTimer);clearTimeout(this.debounceTimer);await Promise.all([...this.watchers.keys()].map(p=>this.unwatchFolder(p)));}
+  async close(){
+    this.closed=true;this.pendingUpdates.clear();clearInterval(this.reconcileTimer);
+    if(this.debounceTimer){clearTimeout(this.debounceTimer);this.debounceTimer=null;this.db.save();}
+    await Promise.all([...this.watchers.keys()].map(p=>this.unwatchFolder(p)));
+  }
 }
 module.exports=LibraryScanner;

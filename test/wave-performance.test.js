@@ -31,7 +31,7 @@ test('visualizer renders each shared clock callback without a second frame limit
   const {v}=fixture();let callback,renders=0;
   const context={window:{glasswaveFrameClock:{setRate(){}}},performance:{now:()=>0},requestAnimationFrame:fn=>{callback=fn;}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../src/renderer/js/visualizer.js'),'utf8'),context);
-  const instance=Object.assign(Object.create(context.window.Visualizer.prototype),{tuning:{targetFps:90},render(){renders++;}});
+  const instance=Object.assign(Object.create(context.window.Visualizer.prototype),{isEnabled:true,tuning:{targetFps:90},render(){renders++;}});
   instance.startLoop();for(const time of [0,8.333,25,33.333,50,58.333])callback(time);
   assert.equal(renders,6);
 });

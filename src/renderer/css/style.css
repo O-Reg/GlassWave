@@ -372,12 +372,12 @@
 }
 
 .track-row-fav:hover {
-  color: #ff477e;
+  color: var(--ui-favorite,#ff477e);
   transform: scale(1.2);
 }
 
 .track-row-fav.is-fav {
-  color: #ff477e;
+  color: var(--ui-favorite,#ff477e);
 }
 
 .track-row-fav svg {

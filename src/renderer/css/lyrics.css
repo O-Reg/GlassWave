@@ -81,6 +81,7 @@ body.zen-mode .lyrics-stage.is-positioning { transition: none; }
   --lyrics-nav-space:228px;
   --lyrics-layout-width:calc(100vw - var(--lyrics-nav-space));
   --lyric-feather-x:28px;
+  --lyric-feather-mask:linear-gradient(to right, transparent, #000 var(--lyric-feather-x), #000 calc(100% - var(--lyric-feather-x)), transparent);
 }
 #view-player.lyrics-list-layout {
   container-type:inline-size;
@@ -102,6 +103,7 @@ body.zen-mode .lyrics-stage.is-positioning { transition: none; }
 }
 #view-player.lyrics-list-layout #album-wrap {
   max-width:min(calc(100% - 8px),44vh); transform:none!important;
+  pointer-events:auto;
 }
 #view-player.lyrics-list-layout #track-meta { width:100%; max-width:100%; }
 #view-player.lyrics-list-layout :is(#track-title,#track-artist,#track-album) {
@@ -125,38 +127,30 @@ body.zen-mode .lyrics-stage.is-positioning { transition: none; }
   -webkit-app-region:no-drag!important;
 }
 .lyrics-list::before {
-  --lyric-feather-y:32px;
   content:""; position:absolute; z-index:-1; pointer-events:none;
-  inset:calc(-1 * var(--lyric-feather-y)) calc(-1 * var(--lyric-feather-x));
+  inset:calc(-1 * var(--lyrics-list-top)) calc(-1 * var(--lyric-feather-x))
+        calc(-1 * var(--lyrics-list-bottom));
   background:rgb(8 13 25 / var(--lyric-list-shade,.20));
-  mask-image:linear-gradient(to right, transparent, #000 var(--lyric-feather-x), #000 calc(100% - var(--lyric-feather-x)), transparent),
-             linear-gradient(to bottom, transparent, #000 var(--lyric-feather-y), #000 calc(100% - var(--lyric-feather-y)), transparent);
-  mask-composite:intersect;
+  mask-image:var(--lyric-feather-mask);
 }
 .lyrics-list-layout[data-lyrics-side="left"] .lyrics-list {
   left:calc(var(--lyrics-stage-offset) + var(--lyrics-layout-width) * .04);
   right:calc(var(--lyrics-layout-width) * .36);
 }
 /* The center layer shades the visualizer. The shell fills the areas under the chrome. */
-body:is(.window-fullscreen,.is-maximized,.visualizer-fullscreen-active) .lyrics-list::before {
-  top:calc(-1 * var(--lyrics-list-top));
-  bottom:calc(-1 * var(--lyrics-list-bottom));
-  mask-image:linear-gradient(to right, transparent, #000 var(--lyric-feather-x), #000 calc(100% - var(--lyric-feather-x)), transparent);
-  mask-composite:add;
-}
-body:is(.window-fullscreen,.is-maximized,.visualizer-fullscreen-active):not(.mini-bar-mode)
+body:not(.mini-bar-mode)
   #app-shell:has(#view-player.lyrics-list-layout:not([style*="display: none"]))::before {
   content:""; position:absolute; z-index:9; pointer-events:none;
   inset:0 calc(var(--lyrics-layout-width) * .04 - var(--lyric-feather-x)) 0
         calc(var(--lyrics-nav-space) + var(--lyrics-layout-width) * .36 - var(--lyric-feather-x));
   background:rgb(8 13 25 / var(--lyric-list-shade,.20));
-  mask-image:linear-gradient(to right, transparent, #000 var(--lyric-feather-x), #000 calc(100% - var(--lyric-feather-x)), transparent),
+  mask-image:var(--lyric-feather-mask),
     linear-gradient(to bottom,
       #000 var(--lyrics-stage-start,0px), transparent var(--lyrics-stage-start,0px),
       transparent var(--lyrics-stage-end,100%), #000 var(--lyrics-stage-end,100%));
   mask-composite:intersect;
 }
-body:is(.window-fullscreen,.is-maximized,.visualizer-fullscreen-active):not(.mini-bar-mode)
+body:not(.mini-bar-mode)
   #app-shell:has(#view-player.lyrics-list-layout[data-lyrics-side="left"])::before {
   left:calc(var(--lyrics-nav-space) + var(--lyrics-layout-width) * .04 - var(--lyric-feather-x));
   right:calc(var(--lyrics-layout-width) * .36 - var(--lyric-feather-x));

@@ -466,29 +466,39 @@ class Visualizer {
   }
 
   setEnabled(enabled) {
+    const wasEnabled = this.isEnabled;
     this.isEnabled = !!enabled;
     if (this.canvas) {
       this.canvas.style.display = this.isEnabled ? 'block' : 'none';
     }
-    if (!this.isEnabled && this.ctx && this.width && this.height) {
-      this.ctx.clearRect(0, 0, this.width, this.height);
+    if (!this.isEnabled) {
+      if (this.frameRequest != null) cancelAnimationFrame(this.frameRequest);
+      this.frameRequest = null;
+      this.currentFps = 0;
+      this._lastWaveTime = null;
+      if (this.ctx && this.width && this.height) this.ctx.clearRect(0, 0, this.width, this.height);
+    } else if (!wasEnabled) {
+      this.startLoop();
     }
   }
 
   startLoop() {
+    if (!this.isEnabled || this.frameRequest != null) return;
     window.glasswaveFrameClock?.setRate(this.tuning?.targetFps);
     let frameCount = 0;
     let fpsTimer = performance.now();
     const loop = (currentTime) => {
+      this.frameRequest = null;
+      if (!this.isEnabled) return;
       if (this.render(currentTime) !== false) frameCount++;
       if (currentTime - fpsTimer >= 350) {
         this.currentFps = Math.round((frameCount * 1000) / (currentTime - fpsTimer));
         frameCount = 0;
         fpsTimer = currentTime;
       }
-      requestAnimationFrame(loop);
+      if (this.isEnabled) this.frameRequest = requestAnimationFrame(loop);
     };
-    requestAnimationFrame(loop);
+    this.frameRequest = requestAnimationFrame(loop);
   }
 
   invalidateCoverMetrics() {
@@ -779,8 +789,10 @@ class Visualizer {
   render(frame) {
     if (!this.ctx || this.isEnabled === false) return false;
     const classes = document.body?.classList;
+    const clock = window.glasswaveFrameClock;
+    const suspendInBackground = clock?.background && (!clock.backgroundPlaybackAnimation || !this.audioEngine?.isPlaying);
     if (this.isFrozenForTransition || this.isPaused || document.hidden ||
-        window.glasswaveFrameClock?.background || window.glasswaveFrameClock?.moving ||
+        clock?.paused || suspendInBackground ||
         classes?.contains('direct-interaction') ||
         classes?.contains('mini-bar-mode')) {
       this._lastWaveTime = null;

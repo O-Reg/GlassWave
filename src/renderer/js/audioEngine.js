@@ -169,10 +169,11 @@ class AudioEngine {
     });
 
     this.audio.addEventListener('error', () => {
+      if (this.ncmLoad) return;
       console.warn('Audio playback error:', this.audio.error?.code, this.audio.error?.message);
       this.isPlaying = false;this.onStateChange?.(false);
       const code = this.audio.error?.code;
-      if ([3,4].includes(code) && this.currentTrack && !this.fallbackAttempted && window.glasswaveAPI?.compatibleAudioSource) {
+      if ([3,4].includes(code) && this.currentTrack && !/\.ncm$/i.test(this.currentTrack.path || '') && !this.fallbackAttempted && window.glasswaveAPI?.compatibleAudioSource) {
         this.tryCompatibleSource();
       } else this.onPlaybackError?.(code === 4 ? '当前音频格式无法解码或文件不可读' : '音频读取或解码失败，请重试或切换歌曲');
     });
@@ -198,6 +199,7 @@ class AudioEngine {
 
   play() {
     this.playIntent = true;
+    if (this.ncmLoad) return;
     const hasSource=this.audio && (typeof this.audio.getAttribute==='function'
       ? !!this.audio.getAttribute('src') : !!this.audio.src);
     if(this.audio&&!hasSource){
@@ -220,17 +222,24 @@ class AudioEngine {
 
   pause() {
     this.playIntent = false;
+    if (this.ncmLoad) return;
     if (this.transport && !this.audio.paused) this.transport.pause();
     else this.audio?.pause();
   }
 
   togglePlayPause() {
+    if (this.ncmLoad) return this.playIntent ? this.pause() : this.play();
     // Read the media element at click time; rendering and UI state may be paused/minimized.
     const playing=typeof this.audio?.paused==='boolean'?!this.audio.paused&&!this.audio.ended:this.isPlaying;
     return playing?this.pause():this.play();
   }
 
   seek(seconds) {
+    if (this.ncmLoad) {
+      const value = Number(seconds);
+      if (Number.isFinite(value)) this.ncmLoad.seek = Math.max(0, value);
+      return false;
+    }
     if (this.transport) return this.transport.seek(seconds);
     const value = Number(seconds);
     if (!this.audio || !Number.isFinite(value)) return false;
@@ -239,7 +248,10 @@ class AudioEngine {
   }
 
   beginScrub() { this.transport?.beginScrub(); }
-  endScrub(seconds) { return this.transport ? this.transport.endScrub(seconds) : this.seek(seconds); }
+  endScrub(seconds) {
+    if (this.ncmLoad) { this.transport?.cancelScrub(); return this.seek(seconds); }
+    return this.transport ? this.transport.endScrub(seconds) : this.seek(seconds);
+  }
   cancelScrub() { this.transport?.cancelScrub(); }
 
   updateOutputVolume() {
@@ -396,7 +408,8 @@ class AudioEngine {
     this.ensureAudioContext();
     this.playIntent = !!autoStart;
     if (autoStart) this.transport?.playRequested();
-    this.loadGeneration++;
+    const generation = this.loadGeneration = (this.loadGeneration || 0) + 1;
+    this.ncmLoad = null;
     this.fallbackAttempted = false;
     this.currentTrack = track;
 
@@ -414,6 +427,7 @@ class AudioEngine {
     }
 
     if (this.audio && track && track.path) {
+      if (/\.ncm$/i.test(track.path)) return this.loadNcmTrack(track, generation);
       // Robust local file / relative path URL resolution
       let fileUrl = track.path;
       if (!track.path.startsWith('http') && !track.path.startsWith('file://')) {
@@ -425,23 +439,54 @@ class AudioEngine {
           fileUrl = new URL(track.path, window.location.href).href;
         }
       }
+      const commit = () => this.commitTrackSource(track, fileUrl, generation);
+      if (this.transport) return this.transport.changeSource(commit);
+      return commit();
+    }
+  }
+
+  async loadNcmTrack(track, generation) {
+    const pending = this.ncmLoad = { seek: null };
+    this.transport?.cancel(false);
+    this.audio.pause();
+    this.audio.removeAttribute('src');
+    this.audio.load();
+    this.onPlaybackStatus?.('正在读取 NCM 音频…');
+    try {
+      const result = await window.glasswaveAPI?.resolveNcmSource?.(track.path);
+      if (generation !== this.loadGeneration || this.ncmLoad !== pending) return false;
+      if (!result?.url || result.error) throw Error(result?.error || '未能读取 NCM 音频');
       const commit = () => {
-      this.audio.src = fileUrl;
-      this.audio.load();
-
-      if (window.glasswaveAPI && window.glasswaveAPI.recordHistory) {
-        window.glasswaveAPI.recordHistory(track.path);
-      }
-
-      if (this.onTrackChange) this.onTrackChange(track);
-      if (this.onQueueChange) this.onQueueChange(this.playbackQueue, this.queueIndex);
-      if (this.playIntent) {
-        this.play();
-      }
+        if (generation !== this.loadGeneration || this.ncmLoad !== pending) return;
+        this.ncmLoad = null;
+        this.commitTrackSource(track, result.url, generation, pending.seek);
       };
       if (this.transport) return this.transport.changeSource(commit);
-      commit();
+      return commit();
+    } catch (error) {
+      if (generation !== this.loadGeneration || this.ncmLoad !== pending) return false;
+      this.ncmLoad = null;
+      this.playIntent = false;
+      this.onPlaybackError?.(error.message);
+      this.onStateChange?.(false);
+      return false;
+    }
+  }
 
+  commitTrackSource(track, fileUrl, generation, pendingSeek = null) {
+    if (generation !== this.loadGeneration) return;
+    this.audio.src = fileUrl;
+    this.audio.load();
+    if (pendingSeek !== null) this.seek(pendingSeek);
+
+    if (window.glasswaveAPI && window.glasswaveAPI.recordHistory) {
+      window.glasswaveAPI.recordHistory(track.path);
+    }
+
+    if (this.onTrackChange) this.onTrackChange(track);
+    if (this.onQueueChange) this.onQueueChange(this.playbackQueue, this.queueIndex);
+    if (this.playIntent) {
+      this.play();
     }
   }
 
@@ -539,7 +584,7 @@ class AudioEngine {
     if (this.onQueueChange) this.onQueueChange(this.playbackQueue, this.queueIndex);
   }
 
-  restoreStartupQueue(libraryTracks, saved, categories = []) {
+  restoreStartupQueue(libraryTracks, saved, categories = [], allSongs = libraryTracks) {
     // Search/filter results are a session queue, never the next launch's scope.
     // Resolve category membership afresh so additions/removals also take effect.
     const scope = saved?.playbackScope;
@@ -548,7 +593,7 @@ class AudioEngine {
     const folder=scope?.type==='folder'&&typeof scope.folderPath==='string'?scope:null, browser=window.GlassWaveLibraryBrowser;
     let queue = members ? libraryTracks.filter(t => members.has(t.path)) : folder&&browser?libraryTracks.filter(t=>folder.includeSubfolders?browser.inside(t.path,folder.folderPath):browser.direct(t.path,folder.folderPath)):[];
     if (!queue.length || (saved?.lastTrackPath && !queue.some(t => t.path === saved.lastTrackPath))) {
-      queue = [...libraryTracks];
+      queue = [...allSongs];
       this.playbackScope = { type: 'library' };
     } else {
       this.playbackScope = folder?{...folder}:{ type: 'category', categoryId: category.id };

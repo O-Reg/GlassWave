@@ -218,8 +218,10 @@
         this.offset = Number(e.target.value); this.panel.querySelector('#lyrics-offset-value').textContent = `${this.offset}ms`; this.render(true); this.publishWidgetClock(true);
       };
       document.addEventListener('keydown', e => { if (e.key === 'Escape' && (!this.panel.hidden || this.positioning)) { e.stopImmediatePropagation(); this.closePanel(); } }, true);
-      for (const event of ['timeupdate', 'seeked', 'seeking', 'loadedmetadata', 'pause', 'ended', 'play', 'playing', 'waiting', 'ratechange']) {
+      for (const event of ['timeupdate', 'seeked', 'seeking', 'loadedmetadata', 'loadeddata', 'canplay', 'error', 'pause', 'ended', 'play', 'playing', 'waiting', 'ratechange']) {
         this.audio.addEventListener(event, () => {
+          if (event === 'seeking') this.listSeekPending = true;
+          else if (event === 'seeked' || event === 'error') this.listSeekPending = false;
           const sync = event !== 'timeupdate';
           if (sync) this.fillClock.reset();
           if (this.canRender() && (sync || this.frame === null)) this.render(sync);
@@ -228,14 +230,17 @@
         });
       }
       for (const event of ['emptied', 'loadstart']) this.audio.addEventListener(event, () => {
+        this.listSeekPending = false;
         if ((this.engine.currentTrack?.path || '') !== this.trackPath) this.setTrack(this.engine.currentTrack);
         this.schedule();
       });
       document.addEventListener('visibilitychange', () => { if (document.hidden) this.cancelFrame(); else { this.render(true); this.schedule(); } });
-      root.glasswaveAPI?.onAnimationBackground?.(background => {
-        if (!background) this.render(true);
+      const syncBackgroundAnimation = () => {
+        if (this.canRender()) this.render(true);
         this.schedule();
-      });
+      };
+      root.glasswaveAPI?.onAnimationBackground?.(syncBackgroundAnimation);
+      root.addEventListener('glasswave-background-playback-animation-change', syncBackgroundAnimation);
       window.glasswaveAPI?.onAnimationPaused?.(paused => { this.suspended = !!paused; if (paused) this.cancelFrame(); else { this.render(true); this.schedule(); } });
       window.glasswaveAPI?.onWindowMoving?.(moving => {
         if (!moving && this.canRender()) this.render(true);
@@ -343,7 +348,7 @@
       if (root.glasswaveFrameClock?.moving) return;
       this.stage.parentElement.classList.remove('lyrics-active-layout');
       if (this.stage.hidden) {
-        if (this.list && !this.list.element.hidden && document.body.matches('.window-fullscreen,.is-maximized,.visualizer-fullscreen-active')) {
+        if (this.list && !this.list.element.hidden) {
           const shell = this.panel.parentElement;
           const stage = this.stage.parentElement.getBoundingClientRect();
           if (stage.height) {
@@ -465,7 +470,8 @@
     }
     canRender() {
       const clock = root.glasswaveFrameClock;
-      return this.settings.enabled && !document.hidden && !this.suspended && !clock?.moving && !clock?.background &&
+      return this.settings.enabled && !document.hidden && !this.suspended && !clock?.moving &&
+        (!clock?.background || clock.backgroundPlaybackAnimation) &&
         !document.body?.classList.contains('mini-bar-mode') && this.ui?.currentView === 'player';
     }
     cancelFrame() {
@@ -478,7 +484,8 @@
       if (this.frame !== null) return;
       this.frame = (root.glasswaveFrameClock?.requestNativeFrame || requestAnimationFrame)(now => {
         this.frame = null;
-        const next = present.frameDeadline(this.lastFrame, now, this.document?.wordTimed && this.settings.animation === 'karaoke' ? 120 : 60);
+        const highRefresh = this.document?.wordTimed && this.settings.animation === 'karaoke' && !root.glasswaveFrameClock?.background;
+        const next = present.frameDeadline(this.lastFrame, now, highRefresh ? 120 : 60);
         if (this.canRender() && next !== null) { this.lastFrame = next; this.render(false, now); }
         this.schedule();
       });
@@ -487,10 +494,17 @@
       if (!this.settings.enabled || root.glasswaveFrameClock?.moving) return;
       const timing = root.GlassWaveLyricTiming, doc = this.document;
       const message = this.message || '选择歌曲后显示歌词';
-      const ms = Math.max(0, (Number(this.audio.currentTime) || 0) * 1000 - (this.offset || 0));
-      const index = doc?.timed ? timing.locate(doc.lines, ms) : -1;
-      const karaoke = this.settings.animation === 'karaoke';
       const isList = this.settings.layout === 'list';
+      if (isList && doc?.timed && !this.audio.error) {
+        const transport = this.engine.transport;
+        const operation = transport?.operation;
+        // A new source temporarily reports 0 before metadata and queued resume seeks settle.
+        if (this.audio.readyState < 2 || this.audio.seeking || this.listSeekPending || transport?.deferredSeek != null ||
+            (operation && !operation.committed)) return;
+      }
+      const ms = Math.max(0, (Number(this.audio.currentTime) || 0) * 1000 - (this.offset || 0));
+      const index = doc?.timed && !(isList && this.audio.error) ? timing.locate(doc.lines, ms) : -1;
+      const karaoke = this.settings.animation === 'karaoke';
       if (immediate) this.fillClock?.reset();
       const smooth = doc?.timed && karaoke && !immediate ?
         (this.fillClock ||= new present.FillClock()).sample(ms, now, this.playingRate(), this.settings.damping) : ms;

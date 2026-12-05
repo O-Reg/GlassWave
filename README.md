@@ -41,3 +41,8 @@ npm run pack
 ## 许可
 
 项目源码与界面素材采用 [MIT License](LICENSE)。下载包内置的《The Pattern》录音和专属封面版权归 O Reg 所有，不包含在 MIT 授权范围内；参见下载包的 `MUSIC-LICENSE.txt`。Electron 及其他第三方依赖保留各自的许可；Windows 下载包附带相应的第三方许可文件。
+
+
+### NCM preview
+
+This private preview supports local MP3/FLAC NCM playback. Decoder and fixtures adapted from [Tomash Canez, pull request #1](https://github.com/O-Reg/GlassWave/pull/1). Originals stay unchanged; decoded audio is stored in the local data cache.
