@@ -1,15 +1,20 @@
 # GlassWave
 
-GlassWave 是一款 Windows 本地音乐播放器，提供波形与频谱视效、可保存的完整皮肤、均衡器和极简播放界面。音乐文件留在本机，程序可从指定文件夹扫描曲库。
+GlassWave 是一款 Windows 本地音乐播放器，提供波形与频谱视效、可保存的完整皮肤、均衡器和极简播放界面。音乐文件留在本机，程序可从指定文件夹扫描曲库。当前版本 **1.2.10** 新增本地 NCM 播放，并修复曲库、播放和歌词界面的问题。
 
-
-当前版本 **1.2.9** 加入无框滚动歌词、桌面歌词与可调逐字高亮，并改进拖窗、极简横条和歌曲分类。
-
-详见 [1.2.9 更新说明](RELEASE_NOTES_1.2.9.md) 和 [版本记录](CHANGELOG.md)。
+详见 [1.2.10 更新说明](RELEASE_NOTES_1.2.10.md) 和 [版本记录](CHANGELOG.md)。
 
 ## 下载
 
-到 [Releases](../../releases) 下载 `GlassWave-v1.2.9-win-x64.zip`，解压后运行 `GlassWave.exe`。便携版的设置和曲库索引保存在程序旁的 `data` 文件夹；更新程序时保留这个文件夹。下载包内置 O Reg 的《The Pattern》及专属封面，作为首次启动的示例曲目。完整功能介绍见 [功能与界面预览](RELEASE_NOTES_1.2.1.md)，新增歌词、实时卡拉 OK、全部配色更新及累计修复见 [1.2.4 更新说明](RELEASE_NOTES_1.2.4.md)。
+[下载 Windows x64 纯净便携版](https://github.com/O-Reg/GlassWave/releases/download/v1.2.10/GlassWave-v1.2.10-win-x64.zip) · [查看发布页](https://github.com/O-Reg/GlassWave/releases/tag/v1.2.10)
+
+解压后运行 `GlassWave.exe`。纯净版不附带歌曲，首次使用可添加自己的音乐文件或扫描文件夹。便携版的设置和曲库索引保存在程序旁的 `data` 文件夹；升级前请退出旧版，备份并保留该文件夹。
+
+完整功能介绍见 [功能与界面预览](RELEASE_NOTES_1.2.1.md)，歌词和实时卡拉 OK 详见 [1.2.4 更新说明](RELEASE_NOTES_1.2.4.md)。
+
+## NCM 播放
+
+支持通过扫描文件夹或拖入文件播放 MP3／FLAC 型 `.ncm`。播放使用本地缓存，不改写原文件。NCM 功能基于 [Tomash Canez 的贡献（PR #1）](https://github.com/O-Reg/GlassWave/pull/1)。
 
 ## 本地歌词与卡拉 OK
 
@@ -40,9 +45,4 @@ npm run pack
 
 ## 许可
 
-项目源码与界面素材采用 [MIT License](LICENSE)。下载包内置的《The Pattern》录音和专属封面版权归 O Reg 所有，不包含在 MIT 授权范围内；参见下载包的 `MUSIC-LICENSE.txt`。Electron 及其他第三方依赖保留各自的许可；Windows 下载包附带相应的第三方许可文件。
-
-
-### NCM preview
-
-This private preview supports local MP3/FLAC NCM playback. Decoder and fixtures adapted from [Tomash Canez, pull request #1](https://github.com/O-Reg/GlassWave/pull/1). Originals stay unchanged; decoded audio is stored in the local data cache.
+项目源码与界面素材采用 [MIT License](LICENSE)。Electron 及其他第三方依赖保留各自的许可；Windows 下载包附带相应的第三方许可文件。
